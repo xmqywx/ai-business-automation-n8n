@@ -1,0 +1,221 @@
+{
+  "name": "AI Social Media Content Generator - Shopify Product Posts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Daily 9AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "=https://YOUR-STORE.myshopify.com/admin/api/2024-01/products.json?updated_at_min={{$today.minus({days: 1}).toISO()}}&limit=50&status=active",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $credentials.shopifyAccessToken }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-products",
+      "name": "Fetch Recent Products",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract relevant product data for AI content generation\nconst products = $input.first().json.products || [];\n\nif (products.length === 0) {\n  return [{ json: { skip: true, message: 'No new or updated products found.' } }];\n}\n\n// Pick up to 3 products for today's content batch\nconst selectedProducts = products.slice(0, 3).map(p => ({\n  title: p.title,\n  description: (p.body_html || '').replace(/<[^>]*>/g, '').substring(0, 500),\n  price: p.variants?.[0]?.price || 'N/A',\n  compareAtPrice: p.variants?.[0]?.compare_at_price || null,\n  productType: p.product_type || '',\n  tags: p.tags || '',\n  vendor: p.vendor || '',\n  imageUrl: p.images?.[0]?.src || '',\n  handle: p.handle,\n  url: `https://YOUR-STORE.myshopify.com/products/${p.handle}`\n}));\n\nreturn [{ json: { products: selectedProducts, count: selectedProducts.length } }];"
+      },
+      "id": "prepare-product-data",
+      "name": "Prepare Product Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "check-products",
+      "name": "Has Products?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a social media marketing expert for e-commerce brands. Generate engaging social media posts for the given products. For each product, create posts for 3 platforms.\\n\\nRules:\\n- Instagram: 1-2 paragraphs, storytelling tone, include 5-8 relevant hashtags, include a call-to-action with 'link in bio'. Max 2200 chars.\\n- Twitter/X: Punchy and concise, max 280 characters including hashtags. Use urgency or curiosity hooks.\\n- Facebook: Conversational, 2-3 sentences, include a direct product link placeholder, ask an engaging question to drive comments.\\n\\nRespond in JSON format:\\n{\\n  \\\"posts\\\": [\\n    {\\n      \\\"productTitle\\\": \\\"Product Name\\\",\\n      \\\"instagram\\\": \\\"caption text here\\\",\\n      \\\"twitter\\\": \\\"tweet text here\\\",\\n      \\\"facebook\\\": \\\"post text here\\\"\\n    }\\n  ]\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Generate social media posts for these products:\\n\\n\" + JSON.stringify({{ $json.products }})\n    }\n  ],\n  \"temperature\": 0.8,\n  \"max_tokens\": 2000,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "ai-generate-posts",
+      "name": "AI Generate Social Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, -100]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = JSON.parse($input.first().json.choices[0].message.content);\nconst productData = $('Prepare Product Data').first().json.products;\nconst today = new Date().toISOString().split('T')[0];\n\n// Build rows for Google Sheets\nconst rows = [];\nconst slackBlocks = [];\n\n(aiResponse.posts || []).forEach((post, index) => {\n  const product = productData[index] || {};\n\n  rows.push({\n    date: today,\n    product: post.productTitle,\n    platform: 'Instagram',\n    content: post.instagram,\n    imageUrl: product.imageUrl || '',\n    productUrl: product.url || '',\n    status: 'Draft'\n  });\n  rows.push({\n    date: today,\n    product: post.productTitle,\n    platform: 'Twitter/X',\n    content: post.twitter,\n    imageUrl: product.imageUrl || '',\n    productUrl: product.url || '',\n    status: 'Draft'\n  });\n  rows.push({\n    date: today,\n    product: post.productTitle,\n    platform: 'Facebook',\n    content: post.facebook,\n    imageUrl: product.imageUrl || '',\n    productUrl: product.url || '',\n    status: 'Draft'\n  });\n\n  slackBlocks.push(\n    `*${post.productTitle}*\\n` +\n    `---\\n` +\n    `*Instagram:*\\n${post.instagram.substring(0, 300)}...\\n\\n` +\n    `*Twitter/X:*\\n${post.twitter}\\n\\n` +\n    `*Facebook:*\\n${post.facebook}\\n`\n  );\n});\n\nconst slackMessage = `Social Media Content - ${today}\\n` +\n  `${rows.length / 3} products, ${rows.length} posts generated\\n\\n` +\n  slackBlocks.join('\\n---\\n');\n\nreturn [{ json: { rows, slackMessage, postCount: rows.length } }];"
+      },
+      "id": "format-content",
+      "name": "Format Content Calendar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Content Calendar",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "save-to-sheets",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1320, -200],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#social-media",
+          "mode": "name"
+        },
+        "text": "={{ $json.slackMessage }}",
+        "otherOptions": {}
+      },
+      "id": "send-slack",
+      "name": "Notify Slack for Review",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#social-media",
+          "mode": "name"
+        },
+        "text": "No new or updated products found today. No social media content generated.",
+        "otherOptions": {}
+      },
+      "id": "slack-no-products",
+      "name": "Notify No Products",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [880, 100]
+    }
+  ],
+  "connections": {
+    "Daily 9AM Trigger": {
+      "main": [
+        [
+          { "node": "Fetch Recent Products", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Recent Products": {
+      "main": [
+        [
+          { "node": "Prepare Product Data", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Prepare Product Data": {
+      "main": [
+        [
+          { "node": "Has Products?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Has Products?": {
+      "main": [
+        [
+          { "node": "Notify No Products", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "AI Generate Social Posts", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Generate Social Posts": {
+      "main": [
+        [
+          { "node": "Format Content Calendar", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Content Calendar": {
+      "main": [
+        [
+          { "node": "Save to Google Sheets", "type": "main", "index": 0 },
+          { "node": "Notify Slack for Review", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

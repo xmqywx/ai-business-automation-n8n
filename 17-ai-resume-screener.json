@@ -1,0 +1,271 @@
+{
+  "name": "AI Resume Screener for HR/Recruiting",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "resume-screener",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "rs111111-aaaa-4bbb-8ccc-dddddddddd01",
+      "name": "Webhook: Receive Resume",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "resume-screener-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\n\nconst name = (body.name || '').trim();\nconst email = (body.email || '').toLowerCase().trim();\nconst resumeText = (body.resumeText || '').trim();\nconst jobTitle = (body.jobTitle || '').trim();\nconst jobRequirements = (body.jobRequirements || '').trim();\n\nif (!resumeText) {\n  throw new Error('Validation failed: resumeText is required');\n}\n\nif (!jobRequirements) {\n  throw new Error('Validation failed: jobRequirements is required');\n}\n\nif (!email) {\n  throw new Error('Validation failed: email is required');\n}\n\nreturn [{\n  json: {\n    name: name || 'Unknown Candidate',\n    email,\n    resumeText,\n    jobTitle: jobTitle || 'Unspecified Position',\n    jobRequirements,\n    receivedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "rs222222-bbbb-4ccc-8ddd-eeeeeeeeee02",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.AI_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert HR recruiter and talent screener. Analyze a candidate's resume against job requirements and return a structured evaluation.\\n\\nYou MUST respond with ONLY valid JSON in exactly this structure — no markdown, no extra text:\\n{\\n  \\\"scores\\\": {\\n    \\\"technicalFit\\\": 0,\\n    \\\"experienceFit\\\": 0,\\n    \\\"educationFit\\\": 0,\\n    \\\"overallScore\\\": 0\\n  },\\n  \\\"extraction\\\": {\\n    \\\"yearsExperience\\\": 0,\\n    \\\"keySkills\\\": [],\\n    \\\"education\\\": \\\"\\\",\\n    \\\"relevantProjects\\\": []\\n  },\\n  \\\"decision\\\": {\\n    \\\"qualified\\\": false,\\n    \\\"interviewRecommendation\\\": \\\"pass\\\"\\n  },\\n  \\\"narrative\\\": {\\n    \\\"summary\\\": \\\"\\\",\\n    \\\"strengthsList\\\": [],\\n    \\\"weaknessesList\\\": [],\\n    \\\"interviewQuestions\\\": []\\n  }\\n}\\n\\nScoring rules (1-100 integer):\\n- technicalFit: how well the candidate's technical skills match the required stack\\n- experienceFit: relevance and seniority of past work experience\\n- educationFit: relevance of degree/certifications to the role\\n- overallScore: weighted average (technicalFit 40%, experienceFit 40%, educationFit 20%)\\n\\nExtraction rules:\\n- yearsExperience: total years of professional experience as a number\\n- keySkills: array of up to 10 skills extracted from the resume that are relevant to the job\\n- education: highest degree or certification (e.g. \\\"B.S. Computer Science, MIT 2019\\\")\\n- relevantProjects: array of up to 3 brief project descriptions relevant to the role\\n\\nDecision rules:\\n- qualified: true if overallScore >= 65 AND the candidate meets at least 60% of hard requirements\\n- interviewRecommendation: one of [\\\"strongly_recommend\\\", \\\"recommend\\\", \\\"maybe\\\", \\\"pass\\\"]\\n  - strongly_recommend: overallScore >= 85\\n  - recommend: overallScore 70-84\\n  - maybe: overallScore 55-69\\n  - pass: overallScore < 55\\n\\nNarrative rules:\\n- summary: 2-3 sentences objectively describing the candidate fit\\n- strengthsList: array of 3-5 specific strengths relative to the job\\n- weaknessesList: array of 2-4 specific gaps or concerns relative to the job\\n- interviewQuestions: array of exactly 3 tailored interview questions based on gaps or areas to probe\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Screen this candidate for the role and return the JSON evaluation.\\n\\nJOB TITLE: \" + {{ JSON.stringify($json.jobTitle) }} + \"\\n\\nJOB REQUIREMENTS:\\n\" + {{ JSON.stringify($json.jobRequirements) }} + \"\\n\\nCANDIDATE RESUME:\\n\" + {{ JSON.stringify($json.resumeText) }}\n    }\n  ],\n  \"temperature\": 0.2,\n  \"max_tokens\": 2000,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "rs333333-cccc-4ddd-8eee-ffffffff0003",
+      "name": "AI: Screen Resume",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $input.first().json;\nconst candidateMeta = $('Validate Input').first().json;\n\n// Extract the content string from DeepSeek response\nconst rawContent = aiResponse.choices?.[0]?.message?.content || '{}';\n\nlet result;\ntry {\n  result = JSON.parse(rawContent);\n} catch (e) {\n  throw new Error('Failed to parse AI response as JSON: ' + rawContent.substring(0, 200));\n}\n\n// Validate required structure\nif (!result.scores || !result.extraction || !result.decision || !result.narrative) {\n  throw new Error('AI response missing required fields. Got: ' + Object.keys(result).join(', '));\n}\n\nconst scores = result.scores;\nconst extraction = result.extraction;\nconst decision = result.decision;\nconst narrative = result.narrative;\n\n// Normalize and clamp scores to 1-100\nconst clamp = (v) => Math.min(100, Math.max(1, Math.round(Number(v) || 0)));\nconst technicalFit = clamp(scores.technicalFit);\nconst experienceFit = clamp(scores.experienceFit);\nconst educationFit = clamp(scores.educationFit);\nconst overallScore = clamp(scores.overallScore);\n\n// Normalize arrays\nconst keySkills = Array.isArray(extraction.keySkills) ? extraction.keySkills : [];\nconst relevantProjects = Array.isArray(extraction.relevantProjects) ? extraction.relevantProjects : [];\nconst strengthsList = Array.isArray(narrative.strengthsList) ? narrative.strengthsList : [];\nconst weaknessesList = Array.isArray(narrative.weaknessesList) ? narrative.weaknessesList : [];\nconst interviewQuestions = Array.isArray(narrative.interviewQuestions) ? narrative.interviewQuestions.slice(0, 3) : [];\n\n// Normalize interviewRecommendation\nconst validRecs = ['strongly_recommend', 'recommend', 'maybe', 'pass'];\nconst interviewRecommendation = validRecs.includes(decision.interviewRecommendation)\n  ? decision.interviewRecommendation\n  : 'pass';\n\nconst qualified = Boolean(decision.qualified);\n\nreturn [{\n  json: {\n    // Candidate info (passed through)\n    name: candidateMeta.name,\n    email: candidateMeta.email,\n    jobTitle: candidateMeta.jobTitle,\n    receivedAt: candidateMeta.receivedAt,\n    // Scores\n    technicalFit,\n    experienceFit,\n    educationFit,\n    overallScore,\n    // Extraction\n    yearsExperience: Number(extraction.yearsExperience) || 0,\n    keySkills,\n    education: extraction.education || '',\n    relevantProjects,\n    // Decision\n    qualified,\n    interviewRecommendation,\n    // Narrative\n    summary: narrative.summary || '',\n    strengthsList,\n    weaknessesList,\n    interviewQuestions,\n    // Metadata\n    screenedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "rs444444-dddd-4eee-8fff-000000000004",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.overallScore }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            },
+            {
+              "leftValue": "={{ $json.qualified }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "rs555555-eeee-4fff-8000-111111111105",
+      "name": "Qualified? (score>=70 AND qualified)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/chat.postMessage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SLACK_BOT_TOKEN}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"channel\": \"#recruiting-qualified\",\n  \"text\": \"*Qualified Candidate Alert*\",\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": { \"type\": \"plain_text\", \"text\": \"Qualified Candidate: \" + {{ JSON.stringify($json.name) }} }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Role:*\\n\" + {{ JSON.stringify($json.jobTitle) }} },\n        { \"type\": \"mrkdwn\", \"text\": \"*Email:*\\n\" + {{ JSON.stringify($json.email) }} },\n        { \"type\": \"mrkdwn\", \"text\": \"*Overall Score:*\\n\" + {{ JSON.stringify($json.overallScore) }} + \"/100\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Recommendation:*\\n\" + {{ JSON.stringify($json.interviewRecommendation) }} },\n        { \"type\": \"mrkdwn\", \"text\": \"*Technical Fit:*\\n\" + {{ JSON.stringify($json.technicalFit) }} + \"/100\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Experience Fit:*\\n\" + {{ JSON.stringify($json.experienceFit) }} + \"/100\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Years Experience:*\\n\" + {{ JSON.stringify($json.yearsExperience) }} },\n        { \"type\": \"mrkdwn\", \"text\": \"*Education:*\\n\" + {{ JSON.stringify($json.education) }} }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Summary:*\\n\" + {{ JSON.stringify($json.summary) }} }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Key Skills:* \" + {{ JSON.stringify($json.keySkills.join(', ')) }} }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Strengths:*\\n\" + {{ JSON.stringify($json.strengthsList.map((s, i) => (i+1) + '. ' + s).join('\\n')) }} }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Suggested Interview Questions:*\\n\" + {{ JSON.stringify($json.interviewQuestions.map((q, i) => (i+1) + '. ' + q).join('\\n')) }} }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "rs666666-ffff-4000-8111-222222222206",
+      "name": "Slack: Qualified Candidate Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 160]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/chat.postMessage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SLACK_BOT_TOKEN}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"channel\": \"#recruiting-rejected\",\n  \"text\": \"Candidate screened — did not meet threshold\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Candidate Screened (Below Threshold)*\\n*Name:* \" + {{ JSON.stringify($json.name) }} + \"\\n*Email:* \" + {{ JSON.stringify($json.email) }} + \"\\n*Role:* \" + {{ JSON.stringify($json.jobTitle) }} + \"\\n*Overall Score:* \" + {{ JSON.stringify($json.overallScore) }} + \"/100\\n*Recommendation:* \" + {{ JSON.stringify($json.interviewRecommendation) }} + \"\\n*Qualified:* \" + {{ JSON.stringify($json.qualified) }} + \"\\n\\n*Summary:* \" + {{ JSON.stringify($json.summary) }} + \"\\n\\n*Weaknesses:*\\n\" + {{ JSON.stringify($json.weaknessesList.map((w, i) => (i+1) + '. ' + w).join('\\n')) }}\n      }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "rs777777-0000-4111-8222-333333333307",
+      "name": "Slack: Log to Rejection Channel",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 440]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Candidate Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "screened_at": "={{ $('Parse AI Response').first().json.screenedAt }}",
+            "name": "={{ $('Parse AI Response').first().json.name }}",
+            "email": "={{ $('Parse AI Response').first().json.email }}",
+            "job_title": "={{ $('Parse AI Response').first().json.jobTitle }}",
+            "overall_score": "={{ $('Parse AI Response').first().json.overallScore }}",
+            "technical_fit": "={{ $('Parse AI Response').first().json.technicalFit }}",
+            "experience_fit": "={{ $('Parse AI Response').first().json.experienceFit }}",
+            "education_fit": "={{ $('Parse AI Response').first().json.educationFit }}",
+            "years_experience": "={{ $('Parse AI Response').first().json.yearsExperience }}",
+            "education": "={{ $('Parse AI Response').first().json.education }}",
+            "key_skills": "={{ $('Parse AI Response').first().json.keySkills.join(', ') }}",
+            "qualified": "={{ $('Parse AI Response').first().json.qualified }}",
+            "recommendation": "={{ $('Parse AI Response').first().json.interviewRecommendation }}",
+            "summary": "={{ $('Parse AI Response').first().json.summary }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "rs888888-1111-4222-8333-444444444408",
+      "name": "Google Sheets: Log Candidate",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1560, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"screened\",\n  \"candidate\": {\n    \"name\": \"{{ $('Parse AI Response').first().json.name }}\",\n    \"email\": \"{{ $('Parse AI Response').first().json.email }}\",\n    \"jobTitle\": \"{{ $('Parse AI Response').first().json.jobTitle }}\"\n  },\n  \"scores\": {\n    \"overallScore\": {{ $('Parse AI Response').first().json.overallScore }},\n    \"technicalFit\": {{ $('Parse AI Response').first().json.technicalFit }},\n    \"experienceFit\": {{ $('Parse AI Response').first().json.experienceFit }},\n    \"educationFit\": {{ $('Parse AI Response').first().json.educationFit }}\n  },\n  \"extraction\": {\n    \"yearsExperience\": {{ $('Parse AI Response').first().json.yearsExperience }},\n    \"keySkills\": {{ JSON.stringify($('Parse AI Response').first().json.keySkills) }},\n    \"education\": \"{{ $('Parse AI Response').first().json.education }}\",\n    \"relevantProjects\": {{ JSON.stringify($('Parse AI Response').first().json.relevantProjects) }}\n  },\n  \"decision\": {\n    \"qualified\": {{ $('Parse AI Response').first().json.qualified }},\n    \"interviewRecommendation\": \"{{ $('Parse AI Response').first().json.interviewRecommendation }}\"\n  },\n  \"narrative\": {\n    \"summary\": \"{{ $('Parse AI Response').first().json.summary }}\",\n    \"strengthsList\": {{ JSON.stringify($('Parse AI Response').first().json.strengthsList) }},\n    \"weaknessesList\": {{ JSON.stringify($('Parse AI Response').first().json.weaknessesList) }},\n    \"interviewQuestions\": {{ JSON.stringify($('Parse AI Response').first().json.interviewQuestions) }}\n  },\n  \"screenedAt\": \"{{ $('Parse AI Response').first().json.screenedAt }}\"\n}",
+        "options": {}
+      },
+      "id": "rs999999-2222-4333-8444-555555555509",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1780, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Receive Resume": {
+      "main": [
+        [{ "node": "Validate Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [{ "node": "AI: Screen Resume", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI: Screen Resume": {
+      "main": [
+        [{ "node": "Parse AI Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [{ "node": "Qualified? (score>=70 AND qualified)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Qualified? (score>=70 AND qualified)": {
+      "main": [
+        [{ "node": "Slack: Qualified Candidate Alert", "type": "main", "index": 0 }],
+        [{ "node": "Slack: Log to Rejection Channel", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack: Qualified Candidate Alert": {
+      "main": [
+        [{ "node": "Google Sheets: Log Candidate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack: Log to Rejection Channel": {
+      "main": [
+        [{ "node": "Google Sheets: Log Candidate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Google Sheets: Log Candidate": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "hr" },
+    { "name": "recruiting" },
+    { "name": "ai" },
+    { "name": "webhook" },
+    { "name": "resume" },
+    { "name": "screening" }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "description": "Receives resume data via POST webhook (name, email, resumeText, jobTitle, jobRequirements), validates input, sends to DeepSeek AI for structured screening (scores 1-100 for technicalFit/experienceFit/educationFit/overallScore, extracts yearsExperience/keySkills/education/relevantProjects, determines qualified status and interviewRecommendation, generates summary/strengths/weaknesses/tailored interview questions), routes qualified candidates (overallScore>=70 AND qualified=true) to a Slack recruiting channel with full details, logs rejections to a separate Slack channel, appends all candidates to Google Sheets, and returns the full screening result as a JSON response."
+  }
+}

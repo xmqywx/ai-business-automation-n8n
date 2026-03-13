@@ -1,0 +1,206 @@
+{
+  "name": "AI Invoice & Receipt Processor - Extract Data & Auto-Categorize Expenses",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "process-invoice",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "ip1a2b3c-d4e5-6789-abcd-ef1234567890",
+      "name": "Webhook - Invoice Upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "invoice-processor"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract invoice data from request\nconst body = $input.first().json.body || $input.first().json;\n\nconst invoice = {\n  id: 'INV-' + Date.now(),\n  text: body.text || body.ocrText || '',\n  imageUrl: body.imageUrl || '',\n  source: body.source || 'manual',\n  uploadedBy: body.uploadedBy || 'system',\n  currency: body.currency || 'USD',\n  timestamp: new Date().toISOString()\n};\n\nif (!invoice.text && !invoice.imageUrl) {\n  throw new Error('Either text content or image URL is required');\n}\n\nreturn [{ json: invoice }];"
+      },
+      "id": "ip2b3c4d-e5f6-7890-bcde-f12345678901",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.AI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert invoice and receipt data extractor. Extract structured data from invoice/receipt text and return a JSON object with:\\n\\n1. vendor: company/store name\\n2. vendorAddress: full address if available\\n3. invoiceNumber: invoice or receipt number\\n4. date: date in ISO format (YYYY-MM-DD)\\n5. dueDate: payment due date if applicable (ISO format)\\n6. subtotal: pre-tax amount (number)\\n7. taxAmount: tax amount (number)\\n8. taxRate: tax percentage if detectable\\n9. total: total amount (number)\\n10. currency: currency code (USD, EUR, GBP, etc.)\\n11. paymentMethod: credit card, bank transfer, cash, etc.\\n12. paymentStatus: paid, unpaid, partial\\n13. lineItems: array of {description, quantity, unitPrice, total}\\n14. category: one of [office_supplies, software, travel, meals, utilities, professional_services, equipment, marketing, insurance, rent, shipping, subscriptions, other]\\n15. isRecurring: boolean - if this looks like a recurring charge\\n16. notes: any special notes or terms\\n17. confidence: 0-1 confidence score for the extraction\\n\\nExtract every available field. Use null for fields not found in the text. Output ONLY valid JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Extract structured data from this invoice/receipt:\\n\\n{{ $json.text }}\"\n    }\n  ],\n  \"temperature\": 0.1,\n  \"max_tokens\": 2000\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ip3c4d5e-f6a7-8901-cdef-012345678901",
+      "name": "AI Extract Invoice Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response and validate extracted data\nconst aiResponse = $input.first().json;\nconst content = aiResponse.choices[0].message.content;\nconst original = $('Validate Input').first().json;\n\nlet extracted;\ntry {\n  const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  extracted = JSON.parse(cleaned);\n} catch (e) {\n  extracted = {\n    vendor: 'Unknown',\n    total: 0,\n    category: 'other',\n    confidence: 0,\n    notes: 'Failed to parse AI response: ' + content.substring(0, 200)\n  };\n}\n\n// Validate and clean numeric fields\nextracted.subtotal = parseFloat(extracted.subtotal) || 0;\nextracted.taxAmount = parseFloat(extracted.taxAmount) || 0;\nextracted.total = parseFloat(extracted.total) || extracted.subtotal + extracted.taxAmount;\n\n// Recalculate if total seems wrong\nif (extracted.subtotal > 0 && extracted.total === 0) {\n  extracted.total = extracted.subtotal + extracted.taxAmount;\n}\n\nconst result = {\n  ...original,\n  ...extracted,\n  processedAt: new Date().toISOString(),\n  needsReview: (extracted.confidence || 0) < 0.7 || extracted.total === 0,\n  fiscalQuarter: (() => {\n    const d = new Date(extracted.date || original.timestamp);\n    return `Q${Math.ceil((d.getMonth() + 1) / 3)} ${d.getFullYear()}`;\n  })()\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "ip4d5e6f-a7b8-9012-def0-123456789012",
+      "name": "Parse & Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{{ $env.GOOGLE_SHEET_ID }}/values/Invoices!A:P:append",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GOOGLE_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"valueInputOption\": \"USER_ENTERED\",\n  \"values\": [[\n    \"{{ $json.processedAt }}\",\n    \"{{ $json.id }}\",\n    \"{{ $json.vendor }}\",\n    \"{{ $json.invoiceNumber || '' }}\",\n    \"{{ $json.date || '' }}\",\n    \"{{ $json.category }}\",\n    {{ $json.subtotal }},\n    {{ $json.taxAmount }},\n    {{ $json.total }},\n    \"{{ $json.currency }}\",\n    \"{{ $json.paymentMethod || '' }}\",\n    \"{{ $json.paymentStatus || '' }}\",\n    \"{{ $json.isRecurring }}\",\n    \"{{ $json.fiscalQuarter }}\",\n    {{ $json.confidence || 0 }},\n    \"{{ $json.needsReview ? 'REVIEW' : 'OK' }}\"\n  ]]\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ip5e6f7a-b8c9-0123-ef01-234567890123",
+      "name": "Log to Expenses Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.needsReview }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "ip6f7a8b-c9d0-1234-f012-345678901234",
+      "name": "Needs Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, -200]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/YOUR/WEBHOOK/URL' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"⚠️ Invoice Needs Review\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Vendor:* {{ $json.vendor }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Total:* {{ $json.currency }} {{ $json.total }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Category:* {{ $json.category }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Confidence:* {{ Math.round(($json.confidence || 0) * 100) }}%\" }\n      ]\n    }\n  ]\n}"
+      },
+      "id": "ip7a8b9c-d0e1-2345-0123-456789012345",
+      "name": "Slack Review Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"invoiceId\": \"{{ $json.id }}\",\n  \"vendor\": \"{{ $json.vendor }}\",\n  \"total\": {{ $json.total }},\n  \"currency\": \"{{ $json.currency }}\",\n  \"category\": \"{{ $json.category }}\",\n  \"date\": \"{{ $json.date }}\",\n  \"fiscalQuarter\": \"{{ $json.fiscalQuarter }}\",\n  \"confidence\": {{ $json.confidence || 0 }},\n  \"needsReview\": {{ $json.needsReview }},\n  \"lineItems\": {{ JSON.stringify($json.lineItems || []) }}\n}",
+        "options": {}
+      },
+      "id": "ip8b9c0d-e1f2-3456-1234-567890123456",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 0]
+    }
+  ],
+  "connections": {
+    "Webhook - Invoice Upload": {
+      "main": [
+        [{ "node": "Validate Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [{ "node": "AI Extract Invoice Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Extract Invoice Data": {
+      "main": [
+        [{ "node": "Parse & Validate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse & Validate": {
+      "main": [
+        [
+          { "node": "Log to Expenses Sheet", "type": "main", "index": 0 },
+          { "node": "Needs Review?", "type": "main", "index": 0 },
+          { "node": "Respond to Webhook", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Needs Review?": {
+      "main": [
+        [{ "node": "Slack Review Alert", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateId": "ai-invoice-processor",
+    "instanceId": "production"
+  },
+  "tags": [
+    { "name": "AI", "id": "1" },
+    { "name": "Finance", "id": "15" },
+    { "name": "Automation", "id": "3" },
+    { "name": "Invoice", "id": "16" }
+  ]
+}

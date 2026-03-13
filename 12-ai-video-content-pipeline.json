@@ -1,0 +1,177 @@
+{
+  "name": "AI Video Content Pipeline - YouTube Script + Thumbnail + SEO + Multi-Platform Repurpose",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "video-pipeline",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "v1a2b3c4-d5e6-7890-abcd-ef1234567890",
+      "name": "Webhook - Video Brief",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "video-pipeline-gen"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and structure the incoming video brief\nconst body = $input.first().json.body || $input.first().json;\n\nconst brief = {\n  topic: body.topic || 'How to use AI tools for business',\n  channel: body.channel || 'My Channel',\n  niche: body.niche || 'technology',\n  targetAudience: body.targetAudience || 'small business owners',\n  videoLength: body.videoLength || '8-12 minutes',\n  style: body.style || 'educational with personality',\n  cta: body.cta || 'Subscribe for more AI tips',\n  keywords: body.keywords || [],\n  competitors: body.competitors || [],\n  language: body.language || 'English'\n};\n\nreturn [{ json: brief }];"
+      },
+      "id": "v2b3c4d5-e6f7-8901-bcde-f12345678901",
+      "name": "Validate Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $env.AI_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert YouTube content strategist and scriptwriter. You create viral video scripts optimized for watch time, engagement, and SEO. Output valid JSON only.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Create a complete YouTube video package for:\\n\\nTopic: {{ $json.topic }}\\nChannel: {{ $json.channel }}\\nNiche: {{ $json.niche }}\\nTarget Audience: {{ $json.targetAudience }}\\nVideo Length: {{ $json.videoLength }}\\nStyle: {{ $json.style }}\\nLanguage: {{ $json.language }}\\n\\nOutput a JSON object with these fields:\\n{\\n  \\\"title\\\": \\\"Clickable YouTube title (max 60 chars, includes number or power word)\\\",\\n  \\\"titleVariants\\\": [\\\"2 alternative title options for A/B testing\\\"],\\n  \\\"description\\\": \\\"YouTube description (first 2 lines are the hook visible before 'Show more', then timestamps, links section, hashtags. 300+ words for SEO)\\\",\\n  \\\"tags\\\": [\\\"15-20 relevant YouTube tags for discoverability\\\"],\\n  \\\"thumbnailConcept\\\": {\\n    \\\"text\\\": \\\"2-4 words for thumbnail overlay text (large, bold)\\\",\\n    \\\"emotion\\\": \\\"facial expression suggestion (surprised, excited, focused)\\\",\\n    \\\"colors\\\": \\\"dominant color scheme (e.g., yellow+black for urgency)\\\",\\n    \\\"layout\\\": \\\"composition description\\\"\\n  },\\n  \\\"script\\\": {\\n    \\\"hook\\\": \\\"First 30 seconds - pattern interrupt + promise (the most critical part)\\\",\\n    \\\"intro\\\": \\\"30-60 seconds - establish credibility + preview value\\\",\\n    \\\"sections\\\": [\\n      {\\n        \\\"title\\\": \\\"Section name\\\",\\n        \\\"duration\\\": \\\"estimated minutes\\\",\\n        \\\"content\\\": \\\"Detailed talking points and examples\\\",\\n        \\\"bRoll\\\": \\\"Visual suggestions for this section\\\",\\n        \\\"engagement\\\": \\\"Question or interaction prompt\\\"\\n      }\\n    ],\\n    \\\"conclusion\\\": \\\"Summary + strong CTA + teaser for next video\\\",\\n    \\\"endScreen\\\": \\\"What to show in last 20 seconds\\\"\\n  },\\n  \\\"seo\\\": {\\n    \\\"primaryKeyword\\\": \\\"main search keyword\\\",\\n    \\\"secondaryKeywords\\\": [\\\"3-5 related keywords\\\"],\\n    \\\"searchIntent\\\": \\\"what viewers are searching for\\\",\\n    \\\"competitorGap\\\": \\\"what competitors miss that we should cover\\\"\\n  },\\n  \\\"chapters\\\": [\\\"0:00 Hook\\\", \\\"0:30 Intro\\\", ...timestamps for YouTube chapters]\\n}\\n\\nMake the hook irresistible. Front-load value. Use open loops to maintain watch time.\"\n    }\n  ],\n  \"temperature\": 0.8,\n  \"max_tokens\": 4000\n}"
+      },
+      "id": "v3c4d5e6-f7a8-9012-cdef-123456789012",
+      "name": "AI Generate Video Package",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [460, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response into structured video package\nconst response = $input.first().json;\nconst content = response.choices[0].message.content;\n\nlet videoPackage;\ntry {\n  // Handle markdown code blocks\n  const jsonMatch = content.match(/```(?:json)?\\s*([\\s\\S]*?)```/);\n  const jsonStr = jsonMatch ? jsonMatch[1] : content;\n  videoPackage = JSON.parse(jsonStr.trim());\n} catch (e) {\n  videoPackage = { error: 'Failed to parse AI response', raw: content.substring(0, 500) };\n}\n\n// Add metadata\nvideoPackage.brief = $('Validate Brief').first().json;\nvideoPackage.generatedAt = new Date().toISOString();\n\nreturn [{ json: videoPackage }];"
+      },
+      "id": "v4d5e6f7-a8b9-0123-defg-234567890123",
+      "name": "Parse Video Package",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $env.AI_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a social media content repurposing expert. Take a YouTube video script and create platform-optimized posts. Output valid JSON only.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Repurpose this YouTube video into multi-platform content:\\n\\nTitle: {{ $json.title }}\\nScript Hook: {{ $json.script.hook }}\\nKey Points: {{ $json.script.sections ? $json.script.sections.map(s => s.title).join(', ') : 'N/A' }}\\n\\nOutput JSON with:\\n{\\n  \\\"twitter\\\": {\\n    \\\"thread\\\": [\\\"Tweet 1 (hook, max 280 chars)\\\", \\\"Tweet 2 (key insight)\\\", \\\"Tweet 3 (value bomb)\\\", \\\"Tweet 4 (CTA with video link)\\\"],\\n    \\\"standalone\\\": \\\"Single tweet version with link\\\"\\n  },\\n  \\\"linkedin\\\": \\\"LinkedIn post (150-300 words, professional tone, personal story angle, line breaks for readability)\\\",\\n  \\\"instagram\\\": {\\n    \\\"caption\\\": \\\"Instagram caption with emojis and 20 hashtags\\\",\\n    \\\"reelScript\\\": \\\"60-second Reel script (hook + 3 tips + CTA)\\\"\\n  },\\n  \\\"tiktok\\\": \\\"60-second TikTok script (pattern interrupt hook + rapid-fire value + CTA)\\\",\\n  \\\"blog\\\": {\\n    \\\"title\\\": \\\"SEO blog post title\\\",\\n    \\\"outline\\\": [\\\"H2 sections for a 1000-word blog post derived from the video\\\"],\\n    \\\"metaDescription\\\": \\\"155 char meta description\\\"\\n  },\\n  \\\"email\\\": {\\n    \\\"subject\\\": \\\"Email subject line\\\",\\n    \\\"preview\\\": \\\"Preview text (50 chars)\\\",\\n    \\\"body\\\": \\\"Newsletter section (100-150 words) linking to the video\\\"\\n  }\\n}\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 3000\n}"
+      },
+      "id": "v5e6f7a8-b9c0-1234-efgh-345678901234",
+      "name": "AI Repurpose Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [940, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse repurposed content and merge with video package\nconst response = $input.first().json;\nconst content = response.choices[0].message.content;\nconst videoPackage = $('Parse Video Package').first().json;\n\nlet repurposed;\ntry {\n  const jsonMatch = content.match(/```(?:json)?\\s*([\\s\\S]*?)```/);\n  const jsonStr = jsonMatch ? jsonMatch[1] : content;\n  repurposed = JSON.parse(jsonStr.trim());\n} catch (e) {\n  repurposed = { error: 'Failed to parse repurposed content', raw: content.substring(0, 500) };\n}\n\n// Merge everything into final package\nconst finalPackage = {\n  ...videoPackage,\n  repurposed: repurposed,\n  totalPieces: 1 + 4 + 1 + 2 + 1 + 1 + 1, // video + twitter thread + linkedin + instagram (caption+reel) + tiktok + blog + email\n  status: 'complete'\n};\n\nreturn [{ json: finalPackage }];"
+      },
+      "id": "v6f7a8b9-c0d1-2345-fghi-456789012345",
+      "name": "Merge Final Package",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1180, 0]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GOOGLE_SHEET_ID }}" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Video Pipeline" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Title": "={{ $json.title }}",
+            "Topic": "={{ $json.brief.topic }}",
+            "Primary Keyword": "={{ $json.seo ? $json.seo.primaryKeyword : '' }}",
+            "Thumbnail Text": "={{ $json.thumbnailConcept ? $json.thumbnailConcept.text : '' }}",
+            "Total Content Pieces": "={{ $json.totalPieces }}",
+            "Generated At": "={{ $json.generatedAt }}",
+            "Status": "Generated"
+          }
+        },
+        "options": {}
+      },
+      "id": "v7a8b9c0-d1e2-3456-ghij-567890123456",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1420, -120]
+    },
+    {
+      "parameters": {
+        "channel": "={{ $env.SLACK_CHANNEL || '#content' }}",
+        "text": "=:movie_camera: New Video Package Generated!\n\n*Title:* {{ $json.title }}\n*Topic:* {{ $json.brief.topic }}\n*Content Pieces:* {{ $json.totalPieces }} (video + social + blog + email)\n\n*Thumbnail:* {{ $json.thumbnailConcept ? $json.thumbnailConcept.text : 'N/A' }} ({{ $json.thumbnailConcept ? $json.thumbnailConcept.colors : '' }})\n*Primary Keyword:* {{ $json.seo ? $json.seo.primaryKeyword : 'N/A' }}\n\nReady for production!",
+        "otherOptions": {}
+      },
+      "id": "v8b9c0d1-e2f3-4567-hijk-678901234567",
+      "name": "Notify Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1420, 120]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, title: $json.title, totalPieces: $json.totalPieces, script: $json.script, seo: $json.seo, thumbnailConcept: $json.thumbnailConcept, repurposed: $json.repurposed, chapters: $json.chapters }) }}"
+      },
+      "id": "v9c0d1e2-f3a4-5678-ijkl-789012345678",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1420, 0]
+    },
+    {
+      "parameters": {
+        "errorMessage": "Video pipeline failed"
+      },
+      "id": "v0d1e2f3-a4b5-6789-jklm-890123456789",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "channel": "={{ $env.SLACK_CHANNEL || '#content' }}",
+        "text": "=:warning: Video Pipeline Error!\n\nWorkflow: {{ $workflow.name }}\nError: {{ $json.execution.error.message }}\nTime: {{ new Date().toISOString() }}",
+        "otherOptions": {}
+      },
+      "id": "v1e2f3a4-b5c6-7890-klmn-901234567890",
+      "name": "Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [220, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Video Brief": { "main": [[{ "node": "Validate Brief", "type": "main", "index": 0 }]] },
+    "Validate Brief": { "main": [[{ "node": "AI Generate Video Package", "type": "main", "index": 0 }]] },
+    "AI Generate Video Package": { "main": [[{ "node": "Parse Video Package", "type": "main", "index": 0 }]] },
+    "Parse Video Package": { "main": [[{ "node": "AI Repurpose Content", "type": "main", "index": 0 }]] },
+    "AI Repurpose Content": { "main": [[{ "node": "Merge Final Package", "type": "main", "index": 0 }]] },
+    "Merge Final Package": { "main": [[{ "node": "Log to Google Sheets", "type": "main", "index": 0 }, { "node": "Notify Slack", "type": "main", "index": 0 }, { "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Error Trigger": { "main": [[{ "node": "Error Alert", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "staticData": null,
+  "tags": [
+    { "name": "video" },
+    { "name": "youtube" },
+    { "name": "content" },
+    { "name": "ai" },
+    { "name": "repurpose" }
+  ]
+}

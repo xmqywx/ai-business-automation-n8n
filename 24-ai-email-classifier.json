@@ -1,0 +1,357 @@
+{
+  "name": "AI Email Classifier & Auto-Responder for Customer Service",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "classify-email",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ec111111-aaaa-4bbb-8ccc-dddddddddd01",
+      "name": "Email Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "classify-email-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-body",
+              "leftValue": "={{ $json.body.body }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ec222222-bbbb-4ccc-8ddd-eeeeeeeeee02",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'system', content: 'You are an expert customer service AI that classifies incoming emails and drafts professional responses. You will receive an email and must output ONLY valid JSON with no markdown, no extra text, using exactly this structure: { \"category\": \"one of: Support Request, Billing Question, Feature Request, Bug Report, Complaint, Sales Inquiry, Partnership, Spam, Other\", \"priority\": \"one of: low, medium, high, urgent\", \"sentiment\": \"one of: positive, neutral, negative\", \"summary\": \"1-2 sentence summary of the email\", \"suggestedResponse\": \"a complete, professional email response body ready to send\", \"suggestedSubject\": \"reply subject line starting with Re:\", \"requiresHuman\": false, \"escalationReason\": \"reason a human agent is needed, or empty string if requiresHuman is false\", \"language\": \"detected language of the email, e.g. English, Spanish, French\" }. Priority rules: urgent = legal threat, data breach, service outage, extremely angry VIP; high = billing dispute, critical bug, complaint; medium = support request, feature request; low = general inquiry, sales, partnership, spam. requiresHuman must be true if: priority is urgent, sentiment is negative AND category is Complaint or Bug Report, category is Billing Question with dispute, or the email contains legal language. If requiresHuman is false, escalationReason must be an empty string.' }, { role: 'user', content: 'Classify this email and draft a response:\\nFrom: ' + ($json.body.fromEmail || 'unknown@example.com') + '\\nCustomer Name: ' + ($json.body.customerName || 'Customer') + '\\nSubject: ' + ($json.body.subject || '(no subject)') + '\\nBody:\\n' + $json.body.body }], temperature: 0.3, max_tokens: 1200, response_format: { type: 'json_object' } }) }}",
+        "options": {}
+      },
+      "id": "ec333333-cccc-4ddd-8eee-ffffffff0003",
+      "name": "AI Classify & Draft Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 240],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deepseek-api",
+          "name": "DeepSeek API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $input.first().json;\nconst webhookData = $('Validate Input').first().json.body;\n\n// Extract AI message content\nconst rawContent = aiResponse.choices?.[0]?.message?.content || '{}';\n\n// Strip any markdown code fences if present\nconst cleaned = rawContent\n  .replace(/```json\\n?/g, '')\n  .replace(/```\\n?/g, '')\n  .trim();\n\nlet result;\ntry {\n  result = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error('Failed to parse AI response as JSON. Raw: ' + cleaned.substring(0, 300));\n}\n\n// Valid categories\nconst validCategories = [\n  'Support Request',\n  'Billing Question',\n  'Feature Request',\n  'Bug Report',\n  'Complaint',\n  'Sales Inquiry',\n  'Partnership',\n  'Spam',\n  'Other'\n];\nconst validPriorities = ['low', 'medium', 'high', 'urgent'];\nconst validSentiments = ['positive', 'neutral', 'negative'];\n\n// Normalize and validate\nconst category = validCategories.includes(result.category) ? result.category : 'Other';\nconst priority = validPriorities.includes(result.priority) ? result.priority : 'medium';\nconst sentiment = validSentiments.includes(result.sentiment) ? result.sentiment : 'neutral';\nconst summary = result.summary || '';\nconst suggestedResponse = result.suggestedResponse || '';\nconst suggestedSubject = result.suggestedSubject || ('Re: ' + (webhookData.subject || ''));\nconst requiresHuman = result.requiresHuman === true || result.requiresHuman === 'true';\nconst escalationReason = requiresHuman ? (result.escalationReason || 'Human review required') : '';\nconst language = result.language || 'English';\n\nreturn [{\n  json: {\n    // Original email data\n    fromEmail: webhookData.fromEmail || '',\n    customerName: webhookData.customerName || '',\n    subject: webhookData.subject || '',\n    body: webhookData.body || '',\n    // AI classification results\n    category,\n    priority,\n    sentiment,\n    summary,\n    suggestedResponse,\n    suggestedSubject,\n    requiresHuman,\n    escalationReason,\n    language,\n    // Metadata\n    classifiedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "ec444444-dddd-4eee-8fff-000000000004",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-urgent",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "urgent",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "check-requires-human",
+              "leftValue": "={{ $json.requiresHuman }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "ec555555-eeee-4fff-8000-111111111105",
+      "name": "Urgent or Needs Human?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1140, 240]
+    },
+    {
+      "parameters": {
+        "channel": "#customer-support",
+        "text": "=:rotating_light: *EMAIL REQUIRES HUMAN ATTENTION*\n\n*From:* {{ $json.fromEmail }}{{ $json.customerName ? ' (' + $json.customerName + ')' : '' }}\n*Subject:* {{ $json.subject }}\n*Priority:* {{ $json.priority.toUpperCase() }}\n*Category:* {{ $json.category }}\n*Sentiment:* {{ $json.sentiment }}\n*Language:* {{ $json.language }}\n\n*Summary:* {{ $json.summary }}\n\n*Escalation Reason:* {{ $json.escalationReason || 'Urgent priority — immediate action required' }}\n\n*Suggested Response Draft:*\n{{ $json.suggestedResponse.substring(0, 400) }}{{ $json.suggestedResponse.length > 400 ? '...' : '' }}\n\n_Received at {{ $json.classifiedAt }}_",
+        "otherOptions": {}
+      },
+      "id": "ec666666-ffff-4000-8111-222222222206",
+      "name": "Slack Alert (Urgent/Human)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1360, 160],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-creds",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-not-spam",
+              "leftValue": "={{ $json.category }}",
+              "rightValue": "Spam",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ec777777-0000-4111-8222-333333333307",
+      "name": "Not Spam?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1580, 240]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "your-spreadsheet-id",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Email Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $('Parse AI Response').first().json.classifiedAt }}",
+            "From Email": "={{ $('Parse AI Response').first().json.fromEmail }}",
+            "Customer Name": "={{ $('Parse AI Response').first().json.customerName }}",
+            "Subject": "={{ $('Parse AI Response').first().json.subject }}",
+            "Category": "={{ $('Parse AI Response').first().json.category }}",
+            "Priority": "={{ $('Parse AI Response').first().json.priority }}",
+            "Sentiment": "={{ $('Parse AI Response').first().json.sentiment }}",
+            "Summary": "={{ $('Parse AI Response').first().json.summary }}",
+            "Requires Human": "={{ $('Parse AI Response').first().json.requiresHuman }}",
+            "Language": "={{ $('Parse AI Response').first().json.language }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "ec888888-1111-4222-8333-444444444408",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1800, 160],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-creds",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, fromEmail: $('Parse AI Response').first().json.fromEmail, subject: $('Parse AI Response').first().json.subject, category: $('Parse AI Response').first().json.category, priority: $('Parse AI Response').first().json.priority, sentiment: $('Parse AI Response').first().json.sentiment, summary: $('Parse AI Response').first().json.summary, suggestedResponse: $('Parse AI Response').first().json.suggestedResponse, suggestedSubject: $('Parse AI Response').first().json.suggestedSubject, requiresHuman: $('Parse AI Response').first().json.requiresHuman, escalationReason: $('Parse AI Response').first().json.escalationReason, language: $('Parse AI Response').first().json.language, classifiedAt: $('Parse AI Response').first().json.classifiedAt }) }}",
+        "options": {}
+      },
+      "id": "ec999999-2222-4333-8444-555555555509",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2020, 160]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'Validation failed: email body is required and must not be empty' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "ecaaaaaa-3333-4444-8555-666666666610",
+      "name": "Respond Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [700, 440]
+    }
+  ],
+  "connections": {
+    "Email Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "AI Classify & Draft Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Classify & Draft Response": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Urgent or Needs Human?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Urgent or Needs Human?": {
+      "main": [
+        [
+          {
+            "node": "Slack Alert (Urgent/Human)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not Spam?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Alert (Urgent/Human)": {
+      "main": [
+        [
+          {
+            "node": "Not Spam?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not Spam?": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "customer-service",
+      "id": "customer-service-tag"
+    },
+    {
+      "name": "ai",
+      "id": "ai-tag"
+    },
+    {
+      "name": "email",
+      "id": "email-tag"
+    }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "description": "Receives customer emails via POST webhook (fromEmail, subject, body, customerName optional), validates that body is present, sends to DeepSeek AI for structured classification (category from 9 types, priority low/medium/high/urgent, sentiment, 1-2 sentence summary, full suggested reply, reply subject, requiresHuman flag, escalation reason, detected language), alerts Slack #customer-support for urgent or human-needed emails, logs all non-spam emails to Google Sheets with 10 fields, and returns the full classification plus suggested response as a JSON reply. Designed for customer service teams to triage, prioritize, and auto-draft replies to incoming support emails."
+  }
+}

@@ -1,0 +1,308 @@
+{
+  "name": "AI Patient Intake Processor",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "patient-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Patient Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-name",
+              "leftValue": "={{ $json.body.patientName }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "check-dob",
+              "leftValue": "={{ $json.body.dateOfBirth }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "validate-input",
+      "name": "Validate Patient Data",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'system', content: 'You are a medical intake processor. Analyze the patient intake form and extract structured data. Output valid JSON only with these exact fields: { \"patientSummary\": \"Brief 2-3 sentence clinical summary\", \"chiefComplaint\": \"Primary reason for visit\", \"medicalHistory\": [\"condition1\", \"condition2\"], \"currentMedications\": [\"med1\", \"med2\"], \"allergies\": [\"allergy1\", \"allergy2\"], \"riskFactors\": [\"factor1\", \"factor2\"], \"urgencyLevel\": \"routine|urgent|emergency\", \"suggestedDepartment\": \"department name\", \"preVisitInstructions\": \"Instructions for the patient\", \"followUpItems\": [\"item1\", \"item2\"], \"insuranceVerificationNeeded\": true/false }' }, { role: 'user', content: 'Process this patient intake form:\\n\\nPatient: ' + $json.body.patientName + '\\nDate of Birth: ' + $json.body.dateOfBirth + '\\nGender: ' + ($json.body.gender || 'Not specified') + '\\nReason for Visit: ' + ($json.body.reasonForVisit || 'General checkup') + '\\nSymptoms: ' + ($json.body.symptoms || 'None reported') + '\\nMedical History: ' + ($json.body.medicalHistory || 'None reported') + '\\nCurrent Medications: ' + ($json.body.medications || 'None') + '\\nAllergies: ' + ($json.body.allergies || 'None known') + '\\nInsurance: ' + ($json.body.insurance || 'Not provided') + '\\nEmergency Contact: ' + ($json.body.emergencyContact || 'Not provided') }], temperature: 0.2, max_tokens: 1500 }) }}",
+        "options": {}
+      },
+      "id": "ai-process",
+      "name": "AI Process Intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 240],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deepseek-api",
+          "name": "DeepSeek API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const content = $input.first().json.choices[0].message.content;\nconst cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\ntry {\n  const parsed = JSON.parse(cleaned);\n  return [{ json: { ...parsed, patientName: $('Validate Patient Data').first().json.body.patientName, dateOfBirth: $('Validate Patient Data').first().json.body.dateOfBirth, processedAt: new Date().toISOString() } }];\n} catch (e) {\n  return [{ json: { error: 'Failed to parse AI response', raw: cleaned, patientName: $('Validate Patient Data').first().json.body.patientName } }];\n}"
+      },
+      "id": "parse-response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-urgent",
+              "leftValue": "={{ $json.urgencyLevel }}",
+              "rightValue": "routine",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-urgency",
+      "name": "Urgent or Emergency?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1140, 240]
+    },
+    {
+      "parameters": {
+        "channel": "#urgent-patients",
+        "text": "=:rotating_light: *URGENT Patient Intake*\n\n*Patient:* {{ $json.patientName }}\n*DOB:* {{ $json.dateOfBirth }}\n*Urgency:* {{ $json.urgencyLevel }}\n*Chief Complaint:* {{ $json.chiefComplaint }}\n*Department:* {{ $json.suggestedDepartment }}\n\n*Summary:* {{ $json.patientSummary }}\n\n*Risk Factors:* {{ $json.riskFactors?.join(', ') || 'None identified' }}\n*Allergies:* {{ $json.allergies?.join(', ') || 'None known' }}\n\n_Processed at {{ $json.processedAt }}_",
+        "otherOptions": {}
+      },
+      "id": "slack-urgent",
+      "name": "Slack Urgent Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1360, 160],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-creds",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "your-spreadsheet-id",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Patient Intakes",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Patient Name": "={{ $json.patientName }}",
+            "DOB": "={{ $json.dateOfBirth }}",
+            "Chief Complaint": "={{ $json.chiefComplaint }}",
+            "Urgency": "={{ $json.urgencyLevel }}",
+            "Department": "={{ $json.suggestedDepartment }}",
+            "Summary": "={{ $json.patientSummary }}",
+            "Medical History": "={{ $json.medicalHistory?.join('; ') || '' }}",
+            "Medications": "={{ $json.currentMedications?.join('; ') || '' }}",
+            "Allergies": "={{ $json.allergies?.join('; ') || '' }}",
+            "Risk Factors": "={{ $json.riskFactors?.join('; ') || '' }}",
+            "Insurance Verification": "={{ $json.insuranceVerificationNeeded }}",
+            "Processed At": "={{ $json.processedAt }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "sheets-log",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1360, 400],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-creds",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, patient: $json.patientName, urgency: $json.urgencyLevel, department: $json.suggestedDepartment, summary: $json.patientSummary, preVisitInstructions: $json.preVisitInstructions, followUpItems: $json.followUpItems, insuranceVerificationNeeded: $json.insuranceVerificationNeeded }) }}",
+        "options": {}
+      },
+      "id": "respond-success",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1580, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'Missing required fields: patientName and dateOfBirth are required' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "respond-error",
+      "name": "Respond Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [700, 440]
+    }
+  ],
+  "connections": {
+    "Patient Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Patient Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Patient Data": {
+      "main": [
+        [
+          {
+            "node": "AI Process Intake",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Process Intake": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Urgent or Emergency?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Urgent or Emergency?": {
+      "main": [
+        [
+          {
+            "node": "Slack Urgent Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "healthcare",
+      "id": "healthcare-tag"
+    },
+    {
+      "name": "ai",
+      "id": "ai-tag"
+    },
+    {
+      "name": "patient-intake",
+      "id": "intake-tag"
+    }
+  ]
+}

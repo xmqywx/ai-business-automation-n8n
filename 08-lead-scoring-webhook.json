@@ -1,0 +1,243 @@
+{
+  "name": "Lead Scoring Webhook Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-scoring",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "11111111-aaaa-4bbb-8ccc-dddddddddddd",
+      "name": "Webhook: Receive Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "lead-scoring-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\n\nconst name = body.name || '';\nconst email = (body.email || '').toLowerCase().trim();\nconst company = (body.company || '').trim();\nconst message = (body.message || '').trim();\nconst source = (body.source || '').toLowerCase().trim();\n\nlet score = 0;\nconst reasons = [];\n\n// Rule 1: Has company name (+20)\nif (company.length > 0) {\n  score += 20;\n  reasons.push('Has company name (+20)');\n}\n\n// Rule 2: Corporate email — not gmail/yahoo/hotmail/outlook/aol (+30)\nconst freeEmailDomains = ['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'icloud.com', 'protonmail.com', 'live.com'];\nconst emailDomain = email.split('@')[1] || '';\nif (emailDomain && !freeEmailDomains.includes(emailDomain)) {\n  score += 30;\n  reasons.push('Corporate email (+30)');\n}\n\n// Rule 3: Message length > 100 chars (+10)\nif (message.length > 100) {\n  score += 10;\n  reasons.push('Detailed message (+10)');\n}\n\n// Rule 4: Source is referral (+25)\nif (source === 'referral') {\n  score += 25;\n  reasons.push('Referral source (+25)');\n}\n\n// Determine tier\nlet tier;\nif (score >= 50) {\n  tier = 'hot';\n} else if (score >= 25) {\n  tier = 'warm';\n} else {\n  tier = 'cold';\n}\n\nreturn [{\n  json: {\n    name,\n    email,\n    company,\n    message,\n    source,\n    score,\n    tier,\n    reasons,\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "22222222-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "name": "Score Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.score}}",
+              "operation": "largerEqual",
+              "value2": 50
+            }
+          ]
+        }
+      },
+      "id": "33333333-cccc-4ddd-8eee-ffffffffffff",
+      "name": "Hot Lead? (>=50)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.score}}",
+              "operation": "largerEqual",
+              "value2": 25
+            }
+          ]
+        }
+      },
+      "id": "44444444-dddd-4eee-8fff-000000000000",
+      "name": "Warm Lead? (>=25)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [900, 420]
+    },
+    {
+      "parameters": {
+        "channel": "#sales",
+        "text": "=*HOT LEAD - Score: {{$json.score}}/85*\n\n*Name:* {{$json.name}}\n*Email:* {{$json.email}}\n*Company:* {{$json.company || 'N/A'}}\n*Source:* {{$json.source || 'N/A'}}\n*Message:* {{$json.message || 'N/A'}}\n\n*Scoring Breakdown:*\n{{$json.reasons.join('\\n')}}\n\n*Received:* {{$json.received_at}}",
+        "otherOptions": {}
+      },
+      "id": "55555555-eeee-4fff-8000-111111111111",
+      "name": "Slack: Hot Lead Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [900, 180],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-crm.example.com/api/leads",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_CRM_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"name\": \"{{$json.name}}\",\n  \"email\": \"{{$json.email}}\",\n  \"company\": \"{{$json.company}}\",\n  \"source\": \"{{$json.source}}\",\n  \"message\": \"{{$json.message}}\",\n  \"score\": {{$json.score}},\n  \"tier\": \"{{$json.tier}}\",\n  \"priority\": \"high\",\n  \"created_at\": \"{{$json.received_at}}\"\n}",
+        "options": {}
+      },
+      "id": "66666666-ffff-4000-8111-222222222222",
+      "name": "CRM: Add Hot Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 180]
+    },
+    {
+      "parameters": {
+        "fromEmail": "noreply@yourcompany.com",
+        "toEmail": "sales@yourcompany.com",
+        "subject": "=Warm Lead: {{$json.name}} from {{$json.company || 'Unknown Company'}} (Score: {{$json.score}})",
+        "emailType": "text",
+        "message": "=A warm lead has been received and requires follow-up.\n\nLead Details:\n- Name: {{$json.name}}\n- Email: {{$json.email}}\n- Company: {{$json.company || 'N/A'}}\n- Source: {{$json.source || 'N/A'}}\n- Score: {{$json.score}}/85\n- Tier: {{$json.tier}}\n\nMessage:\n{{$json.message || 'No message provided.'}}\n\nScoring Breakdown:\n{{$json.reasons.join('\\n')}}\n\nReceived at: {{$json.received_at}}\n\nPlease follow up within 48 hours.",
+        "options": {}
+      },
+      "id": "77777777-0000-4111-8222-333333333333",
+      "name": "Email: Warm Lead Notification",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1120, 380],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-cred",
+          "name": "SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "mode": "id",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "mode": "name",
+          "value": "Cold Leads"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{$json.received_at}}",
+            "Name": "={{$json.name}}",
+            "Email": "={{$json.email}}",
+            "Company": "={{$json.company}}",
+            "Source": "={{$json.source}}",
+            "Score": "={{$json.score}}",
+            "Tier": "={{$json.tier}}",
+            "Message": "={{$json.message}}",
+            "Reasons": "={{$json.reasons.join(', ')}}"
+          }
+        },
+        "options": {}
+      },
+      "id": "88888888-1111-4222-8333-444444444444",
+      "name": "Google Sheets: Add Cold Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1120, 580],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "gsheets-cred",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"received\", \"score\": {{$node['Score Lead'].json.score}}, \"tier\": \"{{$node['Score Lead'].json.tier}}\"}",
+        "options": {}
+      },
+      "id": "99999999-2222-4333-8444-555555555555",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Receive Lead": {
+      "main": [
+        [{ "node": "Score Lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "Score Lead": {
+      "main": [
+        [{ "node": "Hot Lead? (>=50)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Hot Lead? (>=50)": {
+      "main": [
+        [{ "node": "Slack: Hot Lead Alert", "type": "main", "index": 0 }],
+        [{ "node": "Warm Lead? (>=25)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack: Hot Lead Alert": {
+      "main": [
+        [{ "node": "CRM: Add Hot Lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "CRM: Add Hot Lead": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "Warm Lead? (>=25)": {
+      "main": [
+        [{ "node": "Email: Warm Lead Notification", "type": "main", "index": 0 }],
+        [{ "node": "Google Sheets: Add Cold Lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "Email: Warm Lead Notification": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "Google Sheets: Add Cold Lead": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "leads" },
+    { "name": "crm" },
+    { "name": "webhook" },
+    { "name": "scoring" },
+    { "name": "automation" }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "description": "Receives lead form submissions via POST webhook, scores each lead using business rules (company name, corporate email, message length, referral source), branches into hot/warm/cold paths, notifies Slack and pushes to CRM for hot leads, sends email for warm leads, logs cold leads to Google Sheets, and returns a JSON response with the score and tier."
+  }
+}

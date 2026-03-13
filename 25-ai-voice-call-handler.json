@@ -1,0 +1,366 @@
+{
+  "name": "AI Voice Agent Call Handler - Inbound Call Analysis, Routing & Appointment Booking",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-call",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "vc111111-aaaa-4bbb-8ccc-dddddddddd01",
+      "name": "Voice Call Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "voice-call-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-transcript",
+              "leftValue": "={{ $json.body.transcript }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "vc222222-bbbb-4ccc-8ddd-eeeeeeeeee02",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'system', content: 'You are a call analysis AI. Analyze the call transcript and output ONLY valid JSON with no markdown, no code fences, no extra text. Use exactly this structure: { \"intent\": \"one of: appointment_request, pricing_inquiry, support_request, complaint, general_inquiry, spam\", \"sentiment\": \"one of: positive, neutral, negative\", \"summary\": \"2-3 sentence summary of the call\", \"callerNeeds\": [\"array of identified needs as strings\"], \"suggestedAction\": \"one of: book_appointment, transfer_to_agent, send_info, follow_up, no_action\", \"appointmentDetails\": { \"preferredDate\": \"ISO date string or null\", \"preferredTime\": \"time string or null\", \"serviceType\": \"service type string or null\" }, \"followUpRequired\": false, \"followUpNote\": \"string, empty if followUpRequired is false\", \"qualificationScore\": 75, \"urgency\": \"one of: low, medium, high\" }. appointmentDetails must be null (not an object) if intent is not appointment_request. qualificationScore is 1-100 indicating how qualified this is as a lead.' }, { role: 'user', content: 'Analyze this inbound call transcript:\\n\\nCall ID: ' + ($json.body.callId || 'N/A') + '\\nCaller Phone: ' + ($json.body.callerPhone || 'Unknown') + '\\nCaller Name: ' + ($json.body.callerName || 'Unknown') + '\\nCall Duration (seconds): ' + ($json.body.callDuration || 0) + '\\nTranscript:\\n' + $json.body.transcript }], temperature: 0.3, max_tokens: 1000, response_format: { type: 'json_object' } }) }}",
+        "options": {}
+      },
+      "id": "vc333333-cccc-4ddd-8eee-ffffffff0003",
+      "name": "AI Process Call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 240],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deepseek-api",
+          "name": "DeepSeek API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $input.first().json;\nconst webhookData = $('Validate Input').first().json.body;\n\n// Extract AI message content\nconst rawContent = aiResponse.choices?.[0]?.message?.content || '{}';\n\n// Strip any markdown code fences if present\nconst cleaned = rawContent\n  .replace(/```json\\n?/g, '')\n  .replace(/```\\n?/g, '')\n  .trim();\n\nlet result;\ntry {\n  result = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error('Failed to parse AI response as JSON. Raw: ' + cleaned.substring(0, 300));\n}\n\n// Valid enum values\nconst validIntents = ['appointment_request', 'pricing_inquiry', 'support_request', 'complaint', 'general_inquiry', 'spam'];\nconst validSentiments = ['positive', 'neutral', 'negative'];\nconst validActions = ['book_appointment', 'transfer_to_agent', 'send_info', 'follow_up', 'no_action'];\nconst validUrgencies = ['low', 'medium', 'high'];\n\n// Normalize and validate fields\nconst intent = validIntents.includes(result.intent) ? result.intent : 'general_inquiry';\nconst sentiment = validSentiments.includes(result.sentiment) ? result.sentiment : 'neutral';\nconst summary = result.summary || '';\nconst callerNeeds = Array.isArray(result.callerNeeds) ? result.callerNeeds : [];\nconst suggestedAction = validActions.includes(result.suggestedAction) ? result.suggestedAction : 'no_action';\nconst followUpRequired = result.followUpRequired === true || result.followUpRequired === 'true';\nconst followUpNote = followUpRequired ? (result.followUpNote || 'Follow up required') : '';\nconst qualificationScore = (typeof result.qualificationScore === 'number' && result.qualificationScore >= 1 && result.qualificationScore <= 100)\n  ? Math.round(result.qualificationScore)\n  : 50;\nconst urgency = validUrgencies.includes(result.urgency) ? result.urgency : 'low';\n\n// Normalize appointmentDetails\nlet appointmentDetails = null;\nif (intent === 'appointment_request' && result.appointmentDetails && typeof result.appointmentDetails === 'object') {\n  appointmentDetails = {\n    preferredDate: result.appointmentDetails.preferredDate || null,\n    preferredTime: result.appointmentDetails.preferredTime || null,\n    serviceType: result.appointmentDetails.serviceType || null\n  };\n}\n\nreturn [{\n  json: {\n    // Original call data\n    callId: webhookData.callId || '',\n    callerPhone: webhookData.callerPhone || '',\n    callerName: webhookData.callerName || '',\n    callDuration: webhookData.callDuration || 0,\n    transcript: webhookData.transcript || '',\n    // AI analysis results\n    intent,\n    sentiment,\n    summary,\n    callerNeeds,\n    suggestedAction,\n    appointmentDetails,\n    followUpRequired,\n    followUpNote,\n    qualificationScore,\n    urgency,\n    // Metadata\n    processedAt: new Date().toISOString(),\n    needsImmediateAction: suggestedAction === 'book_appointment' || urgency === 'high'\n  }\n}];"
+      },
+      "id": "vc444444-dddd-4eee-8fff-000000000004",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-book-appointment",
+              "leftValue": "={{ $json.suggestedAction }}",
+              "rightValue": "book_appointment",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "check-urgency-high",
+              "leftValue": "={{ $json.urgency }}",
+              "rightValue": "high",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "vc555555-eeee-4fff-8000-111111111105",
+      "name": "Appointment or Urgent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1140, 240]
+    },
+    {
+      "parameters": {
+        "channel": "#calls",
+        "text": "=:telephone_receiver: *INBOUND CALL - ACTION REQUIRED*\n\n*Caller:* {{ $json.callerPhone }}{{ $json.callerName ? ' (' + $json.callerName + ')' : '' }}\n*Call ID:* {{ $json.callId || 'N/A' }}\n*Duration:* {{ $json.callDuration }}s\n*Intent:* {{ $json.intent.replace(/_/g, ' ').toUpperCase() }}\n*Sentiment:* {{ $json.sentiment.toUpperCase() }}\n*Urgency:* {{ $json.urgency.toUpperCase() }}\n*Qualification Score:* {{ $json.qualificationScore }}/100\n\n*Summary:* {{ $json.summary }}\n\n*Caller Needs:* {{ $json.callerNeeds.join(', ') || 'None identified' }}\n\n*Suggested Action:* {{ $json.suggestedAction.replace(/_/g, ' ').toUpperCase() }}{{ $json.appointmentDetails ? '\\n*Appointment Details:* ' + ($json.appointmentDetails.serviceType || 'Service TBD') + ' on ' + ($json.appointmentDetails.preferredDate || 'TBD') + ' at ' + ($json.appointmentDetails.preferredTime || 'TBD') : '' }}{{ $json.followUpRequired ? '\\n*Follow-up Note:* ' + $json.followUpNote : '' }}\n\n_Processed at {{ $json.processedAt }}_",
+        "otherOptions": {}
+      },
+      "id": "vc666666-ffff-4000-8111-222222222206",
+      "name": "Slack Alert (Appointment/Urgent)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1360, 160],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-creds",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-followup",
+              "leftValue": "={{ $json.followUpRequired }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "vc777777-0000-4111-8222-333333333307",
+      "name": "Follow-Up Required?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1580, 240]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "your-spreadsheet-id",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Call Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $('Parse AI Response').first().json.processedAt }}",
+            "Call ID": "={{ $('Parse AI Response').first().json.callId }}",
+            "Caller Phone": "={{ $('Parse AI Response').first().json.callerPhone }}",
+            "Caller Name": "={{ $('Parse AI Response').first().json.callerName }}",
+            "Call Duration (s)": "={{ $('Parse AI Response').first().json.callDuration }}",
+            "Intent": "={{ $('Parse AI Response').first().json.intent }}",
+            "Sentiment": "={{ $('Parse AI Response').first().json.sentiment }}",
+            "Summary": "={{ $('Parse AI Response').first().json.summary }}",
+            "Suggested Action": "={{ $('Parse AI Response').first().json.suggestedAction }}",
+            "Qualification Score": "={{ $('Parse AI Response').first().json.qualificationScore }}",
+            "Urgency": "={{ $('Parse AI Response').first().json.urgency }}",
+            "Follow Up Required": "={{ $('Parse AI Response').first().json.followUpRequired }}",
+            "Follow Up Note": "={{ $('Parse AI Response').first().json.followUpNote }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "vc888888-1111-4222-8333-444444444408",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1800, 240],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-creds",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, callId: $('Parse AI Response').first().json.callId, callerPhone: $('Parse AI Response').first().json.callerPhone, intent: $('Parse AI Response').first().json.intent, sentiment: $('Parse AI Response').first().json.sentiment, summary: $('Parse AI Response').first().json.summary, suggestedAction: $('Parse AI Response').first().json.suggestedAction, appointmentDetails: $('Parse AI Response').first().json.appointmentDetails, followUpRequired: $('Parse AI Response').first().json.followUpRequired, followUpNote: $('Parse AI Response').first().json.followUpNote, qualificationScore: $('Parse AI Response').first().json.qualificationScore, urgency: $('Parse AI Response').first().json.urgency, processedAt: $('Parse AI Response').first().json.processedAt }) }}",
+        "options": {}
+      },
+      "id": "vc999999-2222-4333-8444-555555555509",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2020, 240]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'Validation failed: transcript is required and must not be empty' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "vcaaaaaa-3333-4444-8555-666666666610",
+      "name": "Respond Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [700, 440]
+    }
+  ],
+  "connections": {
+    "Voice Call Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "AI Process Call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Process Call": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Appointment or Urgent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Appointment or Urgent?": {
+      "main": [
+        [
+          {
+            "node": "Slack Alert (Appointment/Urgent)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Follow-Up Required?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Alert (Appointment/Urgent)": {
+      "main": [
+        [
+          {
+            "node": "Follow-Up Required?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Follow-Up Required?": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "voice-agent",
+      "id": "voice-agent-tag"
+    },
+    {
+      "name": "ai",
+      "id": "ai-tag"
+    },
+    {
+      "name": "telephony",
+      "id": "telephony-tag"
+    }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "description": "Receives inbound call data via POST webhook (callerPhone, callerName optional, transcript, callDuration, callId), validates that transcript is present, sends to DeepSeek AI for structured call analysis (intent from 6 types, sentiment, 2-3 sentence summary, callerNeeds array, suggestedAction from 5 options, appointmentDetails object with preferredDate/preferredTime/serviceType, followUpRequired boolean, followUpNote, qualificationScore 1-100, urgency low/medium/high), sends a Slack alert to #calls for appointment requests or high-urgency calls with caller info and action details, logs all calls to Google Sheets with 13 fields, and returns the full analysis as a JSON response. Designed for service businesses to automate inbound call triage, lead qualification, appointment routing, and follow-up tracking."
+  }
+}

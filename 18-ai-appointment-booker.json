@@ -1,0 +1,222 @@
+{
+  "name": "AI Appointment Booking Agent - Healthcare, Salons, Consulting & Service Businesses",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "book-appointment",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ab1a2b3c-d4e5-4678-abcd-ef1234567890",
+      "name": "Webhook: Receive Booking Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "ai-appointment-booker"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and normalize incoming booking request\nconst body = $input.first().json.body || $input.first().json;\n\nconst customerName = (body.customerName || body.name || '').trim();\nconst customerEmail = (body.customerEmail || body.email || '').toLowerCase().trim();\nconst customerPhone = (body.customerPhone || body.phone || '').trim();\nconst requestedService = (body.requestedService || body.service || '').trim();\nconst preferredDate = (body.preferredDate || body.date || '').trim();\nconst preferredTime = (body.preferredTime || body.time || '').trim();\nconst notes = (body.notes || body.message || '').trim();\n\n// Required field validation\nif (!customerName) throw new Error('customerName is required');\nif (!customerEmail) throw new Error('customerEmail is required');\nif (!requestedService) throw new Error('requestedService is required');\nif (!preferredDate) throw new Error('preferredDate is required');\nif (!preferredTime) throw new Error('preferredTime is required');\n\n// Email format check\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\nif (!emailRegex.test(customerEmail)) throw new Error('customerEmail is not a valid email address');\n\n// Date format check — accept YYYY-MM-DD or MM/DD/YYYY or DD-MM-YYYY\nconst dateFormats = [\n  /^\\d{4}-\\d{2}-\\d{2}$/,\n  /^\\d{2}\\/\\d{2}\\/\\d{4}$/,\n  /^\\d{2}-\\d{2}-\\d{4}$/\n];\nconst dateValid = dateFormats.some(r => r.test(preferredDate));\nif (!dateValid) throw new Error('preferredDate must be in YYYY-MM-DD, MM/DD/YYYY, or DD-MM-YYYY format');\n\n// Normalize date to YYYY-MM-DD\nlet normalizedDate = preferredDate;\nif (/^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(preferredDate)) {\n  const [m, d, y] = preferredDate.split('/');\n  normalizedDate = `${y}-${m}-${d}`;\n} else if (/^\\d{2}-\\d{2}-\\d{4}$/.test(preferredDate)) {\n  const [d, m, y] = preferredDate.split('-');\n  normalizedDate = `${y}-${m}-${d}`;\n}\n\n// Time format check — accept HH:MM (24h) or H:MM AM/PM\nconst timeRegex = /^(\\d{1,2}:\\d{2}(\\s*[AaPp][Mm])?)$/;\nif (!timeRegex.test(preferredTime.trim())) throw new Error('preferredTime must be in HH:MM or H:MM AM/PM format');\n\nreturn [{\n  json: {\n    customerName,\n    customerEmail,\n    customerPhone,\n    requestedService,\n    preferredDate: normalizedDate,\n    preferredTime,\n    notes,\n    receivedAt: new Date().toISOString(),\n    bookingId: 'BK-' + Date.now()\n  }\n}];"
+      },
+      "id": "ab2b3c4d-e5f6-4789-bcde-f12345678901",
+      "name": "Validate Booking Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.DEEPSEEK_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an intelligent appointment booking assistant for service businesses (healthcare, salons, consulting, wellness, legal, etc.). Analyze the incoming booking request and return a comprehensive JSON object to help the business process it efficiently.\\n\\nYou MUST return a JSON object with these exact fields:\\n\\n1. serviceCategory: classify the service as one of: consultation, followup, new_patient, routine, urgent, custom\\n2. estimatedDuration: estimated appointment length in minutes (integer, e.g. 30, 45, 60, 90)\\n3. priority: one of: urgent, high, normal, low — based on service type and any urgency signals in the notes\\n4. confirmationMessage: a warm, professional email body (200-350 words) addressed to the customer by name confirming their appointment request, mentioning the service, date, and time, and what to expect next\\n5. internalNotes: concise notes for staff about this booking (e.g., new vs returning, special requests, any red flags)\\n6. preparationInstructions: practical instructions for the customer on how to prepare for the appointment (2-5 bullet points as a single string, each point on a new line starting with -)\\n7. conflictRisk: boolean — true if the requested date/time presents any scheduling concerns (e.g., falls on a common public holiday, is outside typical business hours like before 8am or after 7pm, is a Sunday, or is less than 2 hours from now)\\n8. suggestedAlternatives: if conflictRisk is true, provide an array of exactly 2 alternative time slot strings (e.g., [\\\"Next business day at 10:00 AM\\\", \\\"Same week Thursday at 2:00 PM\\\"]); if conflictRisk is false, return an empty array []\\n\\nOutput ONLY valid JSON with no markdown, no code fences, no extra commentary.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Analyze this appointment booking request:\\n\\nBooking ID: {{ $json.bookingId }}\\nCustomer Name: {{ $json.customerName }}\\nCustomer Email: {{ $json.customerEmail }}\\nCustomer Phone: {{ $json.customerPhone || 'Not provided' }}\\nRequested Service: {{ $json.requestedService }}\\nPreferred Date: {{ $json.preferredDate }}\\nPreferred Time: {{ $json.preferredTime }}\\nAdditional Notes: {{ $json.notes || 'None' }}\\nRequest Received: {{ $json.receivedAt }}\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 1500\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ab3c4d5e-f6a7-4890-cdef-012345678902",
+      "name": "AI: Analyze Booking Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response and validate structure\nconst aiResponse = $input.first().json;\nconst booking = $('Validate Booking Input').first().json;\n\nconst content = aiResponse.choices?.[0]?.message?.content || '';\n\nlet analysis;\ntry {\n  const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  analysis = JSON.parse(cleaned);\n} catch (e) {\n  // Fallback if JSON parse fails\n  analysis = {\n    serviceCategory: 'custom',\n    estimatedDuration: 60,\n    priority: 'normal',\n    confirmationMessage: `Dear ${booking.customerName},\\n\\nThank you for booking with us. We have received your request for ${booking.requestedService} on ${booking.preferredDate} at ${booking.preferredTime}. Our team will confirm your appointment shortly.\\n\\nKind regards,\\nThe Bookings Team`,\n    internalNotes: 'AI analysis failed — manual review required.',\n    preparationInstructions: '- Please arrive 10 minutes early\\n- Bring a valid photo ID\\n- Bring any relevant documents or previous records',\n    conflictRisk: false,\n    suggestedAlternatives: []\n  };\n}\n\n// Ensure required fields with safe defaults\nconst validCategories = ['consultation', 'followup', 'new_patient', 'routine', 'urgent', 'custom'];\nconst validPriorities = ['urgent', 'high', 'normal', 'low'];\n\nconst result = {\n  ...booking,\n  serviceCategory: validCategories.includes(analysis.serviceCategory) ? analysis.serviceCategory : 'custom',\n  estimatedDuration: typeof analysis.estimatedDuration === 'number' ? analysis.estimatedDuration : 60,\n  priority: validPriorities.includes(analysis.priority) ? analysis.priority : 'normal',\n  confirmationMessage: analysis.confirmationMessage || '',\n  internalNotes: analysis.internalNotes || '',\n  preparationInstructions: analysis.preparationInstructions || '',\n  conflictRisk: typeof analysis.conflictRisk === 'boolean' ? analysis.conflictRisk : false,\n  suggestedAlternatives: Array.isArray(analysis.suggestedAlternatives) ? analysis.suggestedAlternatives : [],\n  processedAt: new Date().toISOString(),\n  needsUrgentReview: analysis.priority === 'urgent' || analysis.conflictRisk === true\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "ab4d5e6f-a7b8-4901-def0-123456789003",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.needsUrgentReview }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "ab5e6f7a-b8c9-4012-ef01-234567890004",
+      "name": "IF: Urgent or Conflict Risk?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"URGENT BOOKING ALERT - Staff Review Required\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Booking ID:* {{ $json.bookingId }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Priority:* {{ $json.priority | upper }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Customer:* {{ $json.customerName }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Email:* {{ $json.customerEmail }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Phone:* {{ $json.customerPhone || 'Not provided' }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Service:* {{ $json.requestedService }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Date:* {{ $json.preferredDate }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Time:* {{ $json.preferredTime }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Category:* {{ $json.serviceCategory }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Est. Duration:* {{ $json.estimatedDuration }} min\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Conflict Risk:* {{ $json.conflictRisk }}\" }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Reason for Alert:*\\n{{ $json.priority === 'urgent' ? 'URGENT priority appointment' : '' }}{{ $json.conflictRisk ? ' | Scheduling conflict risk detected' : '' }}\\n\\n*Internal Notes:* {{ $json.internalNotes }}\\n\\n*Suggested Alternatives:* {{ $json.suggestedAlternatives.length > 0 ? $json.suggestedAlternatives.join(' | ') : 'N/A' }}\\n\\n*Customer Notes:* {{ $json.notes || 'None' }}\"\n      }\n    }\n  ]\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ab6f7a8b-c9d0-4123-f012-345678900005",
+      "name": "Slack: Urgent/Conflict Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -160]
+    },
+    {
+      "parameters": {
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{{ $env.GOOGLE_SHEET_ID || 'YOUR_GOOGLE_SHEET_ID' }}/values/Bookings!A:P:append",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GOOGLE_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"valueInputOption\": \"USER_ENTERED\",\n  \"values\": [[\n    \"{{ $json.processedAt }}\",\n    \"{{ $json.bookingId }}\",\n    \"{{ $json.customerName }}\",\n    \"{{ $json.customerEmail }}\",\n    \"{{ $json.customerPhone || '' }}\",\n    \"{{ $json.requestedService }}\",\n    \"{{ $json.preferredDate }}\",\n    \"{{ $json.preferredTime }}\",\n    \"{{ $json.serviceCategory }}\",\n    \"{{ $json.estimatedDuration }}\",\n    \"{{ $json.priority }}\",\n    \"{{ $json.conflictRisk }}\",\n    \"{{ $json.suggestedAlternatives.join(' | ') }}\",\n    \"{{ $json.internalNotes }}\",\n    \"{{ $json.preparationInstructions.replace(/\\n/g, ' | ') }}\",\n    \"{{ $json.notes || '' }}\"\n  ]]\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ab7a8b9c-d0e1-4234-0123-456789000006",
+      "name": "Google Sheets: Log Booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"bookingId\": \"{{ $json.bookingId }}\",\n  \"status\": \"{{ $json.needsUrgentReview ? 'pending_review' : 'confirmed' }}\",\n  \"message\": {{ JSON.stringify($json.confirmationMessage) }},\n  \"details\": {\n    \"service\": \"{{ $json.requestedService }}\",\n    \"serviceCategory\": \"{{ $json.serviceCategory }}\",\n    \"date\": \"{{ $json.preferredDate }}\",\n    \"time\": \"{{ $json.preferredTime }}\",\n    \"estimatedDuration\": {{ $json.estimatedDuration }},\n    \"priority\": \"{{ $json.priority }}\",\n    \"conflictRisk\": {{ $json.conflictRisk }},\n    \"suggestedAlternatives\": {{ JSON.stringify($json.suggestedAlternatives) }}\n  },\n  \"preparationInstructions\": {{ JSON.stringify($json.preparationInstructions) }},\n  \"processedAt\": \"{{ $json.processedAt }}\"\n}",
+        "options": {}
+      },
+      "id": "ab8b9c0d-e1f2-4345-1234-567890000007",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1540, 0]
+    }
+  ],
+  "connections": {
+    "Webhook: Receive Booking Request": {
+      "main": [
+        [{ "node": "Validate Booking Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Booking Input": {
+      "main": [
+        [{ "node": "AI: Analyze Booking Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI: Analyze Booking Request": {
+      "main": [
+        [{ "node": "Parse AI Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [{ "node": "IF: Urgent or Conflict Risk?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF: Urgent or Conflict Risk?": {
+      "main": [
+        [{ "node": "Slack: Urgent/Conflict Alert", "type": "main", "index": 0 }],
+        [{ "node": "Google Sheets: Log Booking", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack: Urgent/Conflict Alert": {
+      "main": [
+        [{ "node": "Google Sheets: Log Booking", "type": "main", "index": 0 }]
+      ]
+    },
+    "Google Sheets: Log Booking": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "appointments" },
+    { "name": "booking" },
+    { "name": "AI" },
+    { "name": "healthcare" },
+    { "name": "automation" },
+    { "name": "deepseek" },
+    { "name": "webhook" }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "templateId": "ai-appointment-booker",
+    "instanceId": "production",
+    "description": "Receives appointment booking requests via POST webhook, validates input and date/time formats, sends the request to DeepSeek AI for intelligent analysis (service categorization, duration estimation, priority scoring, personalized confirmation message, preparation instructions, and conflict risk detection), routes urgent or conflict-risk bookings to a Slack alert channel for staff review, logs all bookings to Google Sheets, and returns a structured JSON confirmation with the AI-generated message and booking details."
+  }
+}

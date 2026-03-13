@@ -1,0 +1,400 @@
+{
+  "name": "Abandoned Cart Recovery with AI Personalized Emails",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shopify-abandoned-cart",
+        "options": {
+          "rawBody": false
+        },
+        "authentication": "headerAuth"
+      },
+      "id": "webhook-trigger",
+      "name": "Shopify Abandoned Cart Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "abandoned-cart-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract checkout data from Shopify webhook payload\nconst checkout = $input.first().json.body || $input.first().json;\n\nconst customerEmail = checkout.email || '';\nconst customerName = checkout.shipping_address?.first_name || checkout.billing_address?.first_name || 'there';\nconst checkoutId = checkout.id || checkout.token;\nconst cartToken = checkout.cart_token;\nconst abandonedUrl = checkout.abandoned_checkout_url || '';\nconst totalPrice = checkout.total_price || '0.00';\nconst currency = checkout.currency || 'USD';\n\nconst lineItems = (checkout.line_items || []).map(item => ({\n  title: item.title,\n  variant: item.variant_title || '',\n  quantity: item.quantity,\n  price: item.price,\n  imageUrl: item.image_url || ''\n}));\n\nconst productSummary = lineItems\n  .map(item => `${item.title}${item.variant ? ' (' + item.variant + ')' : ''} x${item.quantity} - $${item.price}`)\n  .join('\\n');\n\nreturn [{\n  json: {\n    checkoutId,\n    cartToken,\n    customerEmail,\n    customerName,\n    abandonedUrl,\n    totalPrice,\n    currency,\n    lineItems,\n    productSummary,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "parse-checkout",
+      "name": "Parse Checkout Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "hours"
+      },
+      "id": "wait-1-hour",
+      "name": "Wait 1 Hour",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "url": "=https://YOUR-STORE.myshopify.com/admin/api/2024-01/checkouts/{{ $json.checkoutId }}.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $credentials.shopifyAccessToken }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "check-checkout-status",
+      "name": "Check Checkout Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const checkoutResponse = $input.first().json;\nconst originalData = $('Parse Checkout Data').first().json;\n\n// Check if the checkout was completed (has order_id or completed_at)\nconst checkout = checkoutResponse.checkout || checkoutResponse;\nconst isCompleted = !!(checkout.completed_at || checkout.order_id || checkout.order);\n\nreturn [{\n  json: {\n    ...originalData,\n    isCompleted,\n    completedAt: checkout.completed_at || null\n  }\n}];"
+      },
+      "id": "evaluate-status",
+      "name": "Evaluate Cart Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.isCompleted }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "is-completed",
+      "name": "Cart Completed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert e-commerce email copywriter. Write a personalized abandoned cart recovery email. The email should:\\n\\n1. Use the customer's first name\\n2. Reference the specific products they left behind\\n3. Create subtle urgency without being pushy\\n4. Include a clear call-to-action to complete their purchase\\n5. Be warm, friendly, and helpful in tone\\n6. Keep the email under 200 words\\n7. Include a subject line\\n\\nRespond in JSON format:\\n{\\n  \\\"subject\\\": \\\"email subject line\\\",\\n  \\\"body\\\": \\\"full email body in plain text with line breaks\\\"\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Customer name: {{ $json.customerName }}\\nProducts left in cart:\\n{{ $json.productSummary }}\\nTotal: ${{ $json.totalPrice }} {{ $json.currency }}\\nCheckout link: {{ $json.abandonedUrl }}\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 800,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "ai-generate-email",
+      "name": "AI Generate Recovery Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = JSON.parse($input.first().json.choices[0].message.content);\nconst cartData = $('Evaluate Cart Status').first().json;\n\nreturn [{\n  json: {\n    to: cartData.customerEmail,\n    subject: aiResponse.subject,\n    body: aiResponse.body,\n    checkoutId: cartData.checkoutId,\n    customerName: cartData.customerName,\n    totalPrice: cartData.totalPrice,\n    currency: cartData.currency,\n    productSummary: cartData.productSummary,\n    abandonedUrl: cartData.abandonedUrl,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "format-email",
+      "name": "Format Recovery Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 100]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}"
+      },
+      "id": "send-email",
+      "name": "Send Recovery Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1760, 0]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Recovery Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ $json.timestamp }}",
+            "checkoutId": "={{ $json.checkoutId }}",
+            "customerEmail": "={{ $json.to }}",
+            "customerName": "={{ $json.customerName }}",
+            "cartTotal": "={{ $json.totalPrice }}",
+            "products": "={{ $json.productSummary }}",
+            "emailSubject": "={{ $json.subject }}",
+            "status": "Sent",
+            "recovered": "Pending"
+          }
+        },
+        "options": {}
+      },
+      "id": "log-to-sheets",
+      "name": "Log Recovery Attempt",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1760, 200],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 24,
+        "unit": "hours"
+      },
+      "id": "wait-24-hours",
+      "name": "Wait 24 Hours",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1980, 100]
+    },
+    {
+      "parameters": {
+        "url": "=https://YOUR-STORE.myshopify.com/admin/api/2024-01/checkouts/{{ $json.checkoutId }}.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $credentials.shopifyAccessToken }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "recheck-status",
+      "name": "Recheck Checkout Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "const checkoutResponse = $input.first().json;\nconst emailData = $('Format Recovery Email').first().json;\n\nconst checkout = checkoutResponse.checkout || checkoutResponse;\nconst isRecovered = !!(checkout.completed_at || checkout.order_id || checkout.order);\n\nreturn [{\n  json: {\n    checkoutId: emailData.checkoutId,\n    customerEmail: emailData.to,\n    isRecovered,\n    status: isRecovered ? 'Recovered' : 'Not Recovered',\n    completedAt: checkout.completed_at || null\n  }\n}];"
+      },
+      "id": "evaluate-recovery",
+      "name": "Evaluate Recovery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2420, 100]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Recovery Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "recovered": "={{ $json.status }}"
+          }
+        },
+        "matchingColumns": ["checkoutId"],
+        "options": {}
+      },
+      "id": "update-sheet",
+      "name": "Update Recovery Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [2640, 100],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Recovery Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "date": "={{ new Date().toISOString() }}",
+            "checkoutId": "={{ $json.checkoutId }}",
+            "customerEmail": "={{ $json.customerEmail }}",
+            "customerName": "",
+            "cartTotal": "",
+            "products": "",
+            "emailSubject": "",
+            "status": "Already Completed",
+            "recovered": "N/A"
+          }
+        },
+        "options": {}
+      },
+      "id": "log-already-completed",
+      "name": "Log Already Completed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1320, -100],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Shopify Abandoned Cart Webhook": {
+      "main": [
+        [
+          { "node": "Parse Checkout Data", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse Checkout Data": {
+      "main": [
+        [
+          { "node": "Wait 1 Hour", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Wait 1 Hour": {
+      "main": [
+        [
+          { "node": "Check Checkout Status", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Check Checkout Status": {
+      "main": [
+        [
+          { "node": "Evaluate Cart Status", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Evaluate Cart Status": {
+      "main": [
+        [
+          { "node": "Cart Completed?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Cart Completed?": {
+      "main": [
+        [
+          { "node": "Log Already Completed", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "AI Generate Recovery Email", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Generate Recovery Email": {
+      "main": [
+        [
+          { "node": "Format Recovery Email", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Recovery Email": {
+      "main": [
+        [
+          { "node": "Send Recovery Email", "type": "main", "index": 0 },
+          { "node": "Log Recovery Attempt", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Send Recovery Email": {
+      "main": [
+        [
+          { "node": "Wait 24 Hours", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Wait 24 Hours": {
+      "main": [
+        [
+          { "node": "Recheck Checkout Status", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Recheck Checkout Status": {
+      "main": [
+        [
+          { "node": "Evaluate Recovery", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Evaluate Recovery": {
+      "main": [
+        [
+          { "node": "Update Recovery Status", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

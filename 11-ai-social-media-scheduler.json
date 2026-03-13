@@ -1,0 +1,317 @@
+{
+  "name": "AI Social Media Scheduler - Weekly Content Calendar Generator",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "social-content",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "s1a2b3c4-d5e6-7890-abcd-ef1234567890",
+      "name": "Webhook - Content Brief",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "social-content-gen"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and structure the incoming content brief\nconst body = $input.first().json.body || $input.first().json;\n\nconst brief = {\n  topic: body.topic || 'General business tips',\n  brand: body.brand || 'Our Brand',\n  tone: body.tone || 'professional yet approachable',\n  platforms: body.platforms || ['twitter', 'linkedin', 'instagram'],\n  postsPerDay: body.postsPerDay || 2,\n  days: body.days || 7,\n  hashtags: body.hashtags || [],\n  avoidTopics: body.avoidTopics || [],\n  cta: body.cta || 'Visit our website'\n};\n\nbrief.totalPosts = brief.postsPerDay * brief.days;\n\nreturn [{ json: brief }];"
+      },
+      "id": "s2b3c4d5-e6f7-8901-bcde-f12345678901",
+      "name": "Validate Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.AI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert social media content strategist. Generate a week of social media posts as a JSON array. Each post must include: platform (twitter/linkedin/instagram), day (1-7), timeSlot (morning/afternoon/evening), content (the post text, platform-appropriate length), hashtags (array of relevant hashtags), contentType (text/image-prompt/carousel/poll/thread), imagePrompt (if contentType involves images, describe the ideal image). Twitter posts must be under 280 chars. LinkedIn posts should be 150-300 words with line breaks. Instagram captions should include emojis and be engaging. Output ONLY the JSON array, no other text.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Generate {{ $json.totalPosts }} social media posts for the following brief:\\n\\nBrand: {{ $json.brand }}\\nTopic: {{ $json.topic }}\\nTone: {{ $json.tone }}\\nPlatforms: {{ $json.platforms.join(', ') }}\\nPosts per day: {{ $json.postsPerDay }}\\nDays: {{ $json.days }}\\nPreferred hashtags: {{ $json.hashtags.join(', ') || 'auto-generate' }}\\nAvoid: {{ $json.avoidTopics.join(', ') || 'none' }}\\nCTA: {{ $json.cta }}\\n\\nOutput the JSON array now:\"\n    }\n  ],\n  \"temperature\": 0.8,\n  \"max_tokens\": 4000\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "s3c4d5e6-f7a8-9012-cdef-012345678902",
+      "name": "AI Generate Content Calendar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response into individual posts\nconst response = $input.first().json;\nconst content = response.choices?.[0]?.message?.content || '';\n\n// Extract JSON from potential markdown code blocks\nlet jsonStr = content;\nconst jsonMatch = content.match(/```(?:json)?\\s*([\\s\\S]*?)```/);\nif (jsonMatch) jsonStr = jsonMatch[1];\n\nlet posts;\ntry {\n  posts = JSON.parse(jsonStr.trim());\n} catch (e) {\n  // Try to find array in the response\n  const arrMatch = jsonStr.match(/\\[([\\s\\S]*?)\\]/);\n  if (arrMatch) {\n    posts = JSON.parse('[' + arrMatch[1] + ']');\n  } else {\n    throw new Error('Failed to parse AI response as JSON: ' + e.message);\n  }\n}\n\n// Add scheduling metadata\nconst now = new Date();\nconst timeSlotHours = { morning: 9, afternoon: 13, evening: 18 };\n\nconst enrichedPosts = posts.map((post, i) => {\n  const dayOffset = (post.day || Math.floor(i / 2) + 1) - 1;\n  const hour = timeSlotHours[post.timeSlot] || 9 + (i % 3) * 4;\n  const scheduledDate = new Date(now);\n  scheduledDate.setDate(scheduledDate.getDate() + dayOffset);\n  scheduledDate.setHours(hour, 0, 0, 0);\n\n  return {\n    ...post,\n    id: `post-${i + 1}`,\n    scheduledAt: scheduledDate.toISOString(),\n    scheduledDate: scheduledDate.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }),\n    scheduledTime: scheduledDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),\n    status: 'scheduled',\n    charCount: (post.content || '').length\n  };\n});\n\nreturn enrichedPosts.map(p => ({ json: p }));"
+      },
+      "id": "s4d5e6f7-a8b9-0123-def0-123456789013",
+      "name": "Parse & Schedule Posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false
+          },
+          "combinator": "or",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.platform }}",
+              "rightValue": "twitter",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "id": "s5e6f7a8-b9c0-1234-ef01-234567890124",
+      "name": "Route by Platform",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.TWITTER_WEBHOOK_URL || 'https://hooks.example.com/twitter' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"{{ $json.content }}\",\n  \"scheduled_at\": \"{{ $json.scheduledAt }}\",\n  \"hashtags\": {{ JSON.stringify($json.hashtags || []) }}\n}",
+        "options": {}
+      },
+      "id": "s6f7a8b9-c0d1-2345-f012-345678901235",
+      "name": "Queue Twitter Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SOCIAL_WEBHOOK_URL || 'https://hooks.example.com/social' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"platform\": \"{{ $json.platform }}\",\n  \"content\": \"{{ $json.content }}\",\n  \"scheduled_at\": \"{{ $json.scheduledAt }}\",\n  \"hashtags\": {{ JSON.stringify($json.hashtags || []) }},\n  \"content_type\": \"{{ $json.contentType }}\",\n  \"image_prompt\": \"{{ $json.imagePrompt || '' }}\"\n}",
+        "options": {}
+      },
+      "id": "s7a8b9c0-d1e2-3456-0123-456789012346",
+      "name": "Queue LinkedIn/Instagram Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 100]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "spreadsheetId",
+              "value": "={{ $env.CONTENT_CALENDAR_SHEET_ID || 'your-sheet-id' }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "s8b9c0d1-e2f3-4567-1234-567890123457",
+      "name": "Set Sheet ID",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [880, 250]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.spreadsheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Content Calendar"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $('Parse & Schedule Posts').item.json.scheduledDate }}",
+            "Time": "={{ $('Parse & Schedule Posts').item.json.scheduledTime }}",
+            "Platform": "={{ $('Parse & Schedule Posts').item.json.platform }}",
+            "Content": "={{ $('Parse & Schedule Posts').item.json.content }}",
+            "Hashtags": "={{ ($('Parse & Schedule Posts').item.json.hashtags || []).join(', ') }}",
+            "Type": "={{ $('Parse & Schedule Posts').item.json.contentType }}",
+            "Image Prompt": "={{ $('Parse & Schedule Posts').item.json.imagePrompt || '' }}",
+            "Status": "scheduled"
+          }
+        },
+        "options": {}
+      },
+      "id": "s9c0d1e2-f3a4-5678-2345-678901234568",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 250]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"postsGenerated\": {{ $('Parse & Schedule Posts').all().length }},\n  \"platforms\": {{ JSON.stringify([...new Set($('Parse & Schedule Posts').all().map(i => i.json.platform))]) }},\n  \"dateRange\": {\n    \"from\": \"{{ $('Parse & Schedule Posts').first().json.scheduledDate }}\",\n    \"to\": \"{{ $('Parse & Schedule Posts').last().json.scheduledDate }}\"\n  },\n  \"message\": \"Content calendar generated and posts queued for scheduling\"\n}",
+        "options": {}
+      },
+      "id": "s0d1e2f3-a4b5-6789-3456-789012345679",
+      "name": "Respond with Summary",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "channel": "={{ $env.SLACK_CHANNEL || '#social-media' }}",
+        "text": "=:calendar: *Weekly Content Calendar Generated*\n\nPosts: {{ $('Parse & Schedule Posts').all().length }}\nPlatforms: {{ [...new Set($('Parse & Schedule Posts').all().map(i => i.json.platform))].join(', ') }}\nDate range: {{ $('Parse & Schedule Posts').first().json.scheduledDate }} - {{ $('Parse & Schedule Posts').last().json.scheduledDate }}\n\nFirst 3 posts preview:\n{{ $('Parse & Schedule Posts').all().slice(0, 3).map(i => `• [${i.json.platform}] ${i.json.content.substring(0, 100)}...`).join('\\n') }}",
+        "otherOptions": {}
+      },
+      "id": "s1e2f3a4-b5c6-7890-4567-890123456780",
+      "name": "Notify Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1320, 250]
+    },
+    {
+      "parameters": {
+        "channel": "={{ $env.SLACK_ALERTS_CHANNEL || '#alerts' }}",
+        "text": "=:warning: Social content generation failed\nError: {{ $json.error?.message || 'Unknown error' }}\nWorkflow: {{ $workflow.name }}",
+        "otherOptions": {}
+      },
+      "id": "s2f3a4b5-c6d7-8901-5678-901234567891",
+      "name": "Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [660, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Content Brief": {
+      "main": [
+        [
+          { "node": "Validate Brief", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Validate Brief": {
+      "main": [
+        [
+          { "node": "AI Generate Content Calendar", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Generate Content Calendar": {
+      "main": [
+        [
+          { "node": "Parse & Schedule Posts", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse & Schedule Posts": {
+      "main": [
+        [
+          { "node": "Route by Platform", "type": "main", "index": 0 },
+          { "node": "Set Sheet ID", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Route by Platform": {
+      "main": [
+        [
+          { "node": "Queue Twitter Post", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Queue LinkedIn/Instagram Post", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Queue Twitter Post": {
+      "main": [
+        [
+          { "node": "Respond with Summary", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Queue LinkedIn/Instagram Post": {
+      "main": [
+        [
+          { "node": "Respond with Summary", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Set Sheet ID": {
+      "main": [
+        [
+          { "node": "Log to Google Sheets", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          { "node": "Notify Slack", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "social-media" },
+    { "name": "ai" },
+    { "name": "content-calendar" },
+    { "name": "automation" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-11T00:00:00.000Z",
+  "versionId": "1"
+}

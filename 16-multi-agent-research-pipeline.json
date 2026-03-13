@@ -1,0 +1,262 @@
+{
+  "name": "Multi-Agent AI Research Pipeline - Competitive Intelligence & Market Analysis",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "research-agent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ra1a2b3c-d4e5-6789-abcd-ef1234567890",
+      "name": "Webhook - Research Request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "research-agent"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse and validate research request\nconst body = $input.first().json.body || $input.first().json;\n\nconst request = {\n  id: 'RES-' + Date.now(),\n  topic: body.topic || body.query || '',\n  company: body.company || '',\n  competitors: body.competitors || [],\n  industry: body.industry || '',\n  depth: body.depth || 'standard',\n  outputFormat: body.outputFormat || 'report',\n  timestamp: new Date().toISOString()\n};\n\nif (!request.topic && !request.company) {\n  throw new Error('Either topic or company is required');\n}\n\nreturn [{ json: request }];"
+      },
+      "id": "ra2b3c4d-e5f6-7890-bcde-f12345678901",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.AI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are Agent 1: Market Research Analyst. Your job is to analyze the market landscape for a given topic or company. Return a JSON object with:\\n\\n1. marketOverview: 3-5 sentence market description\\n2. marketSize: estimated market size and growth rate\\n3. keyTrends: array of 5 major trends\\n4. targetSegments: array of {segment, size, growth, opportunity}\\n5. entryBarriers: array of barriers to entry\\n6. regulations: relevant regulatory considerations\\n7. technologyStack: key technologies in the space\\n8. pricing: typical pricing models and ranges\\n\\nBe specific with numbers and data points. Output ONLY valid JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Analyze the market for: {{ $json.topic || $json.company }}\\nIndustry: {{ $json.industry || 'auto-detect' }}\\nCompetitors to focus on: {{ $json.competitors.join(', ') || 'identify top 5' }}\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 2000\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ra3c4d5e-f6a7-8901-cdef-012345678901",
+      "name": "Agent 1 - Market Analyst",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, -150]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.AI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are Agent 2: Competitive Intelligence Analyst. Your job is to analyze competitors for a given company or market. Return a JSON object with:\\n\\n1. competitors: array of {name, description, strengths, weaknesses, marketShare, pricing, uniqueValue}\\n2. competitiveMatrix: array of {feature, competitor1, competitor2, competitor3} comparing key features\\n3. gaps: array of unserved market needs or underserved segments\\n4. threats: array of competitive threats\\n5. opportunities: array of competitive advantages to exploit\\n6. differentiators: recommended positioning strategies\\n7. winStrategy: specific tactics to win against each competitor\\n\\nBe specific. Include real companies and concrete data. Output ONLY valid JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Analyze competitors for: {{ $json.topic || $json.company }}\\nIndustry: {{ $json.industry || 'auto-detect' }}\\nKnown competitors: {{ $json.competitors.join(', ') || 'identify top 5' }}\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 2000\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ra4d5e6f-a7b8-9012-def0-123456789012",
+      "name": "Agent 2 - Competitor Analyst",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 150]
+    },
+    {
+      "parameters": {
+        "mode": "chooseBranch",
+        "output": "all"
+      },
+      "id": "ra5e6f7a-b8c9-0123-ef01-234567890123",
+      "name": "Wait for Both Agents",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge results from both agents\nconst items = $input.all();\nconst request = $('Validate Request').first().json;\n\nlet marketData = {};\nlet competitorData = {};\n\nfor (const item of items) {\n  try {\n    const content = item.json.choices[0].message.content;\n    const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n    const parsed = JSON.parse(cleaned);\n    \n    if (parsed.marketOverview) {\n      marketData = parsed;\n    } else if (parsed.competitors) {\n      competitorData = parsed;\n    }\n  } catch (e) {\n    // Skip unparseable responses\n  }\n}\n\nreturn [{\n  json: {\n    ...request,\n    market: marketData,\n    competition: competitorData,\n    agentsCompleted: 2,\n    processedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "ra6f7a8b-c9d0-1234-f012-345678901234",
+      "name": "Merge Agent Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.AI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are Agent 3: Strategy Synthesizer. You receive market research and competitive intelligence from two specialist agents and synthesize them into an actionable strategy report. Return a JSON object with:\\n\\n1. executiveSummary: 5-7 sentence strategic overview\\n2. keyFindings: array of the 5 most important findings\\n3. strategicRecommendations: array of {recommendation, priority (critical/high/medium), timeline (immediate/short-term/long-term), expectedImpact, resources}\\n4. quickWins: array of 3 actions that can be done this week\\n5. risks: array of {risk, probability (high/medium/low), impact, mitigation}\\n6. kpis: array of metrics to track success\\n7. nextSteps: ordered array of actions for the next 30 days\\n8. investmentRequired: estimated budget range\\n\\nSynthesize insights from BOTH agents. Don't just repeat — add new strategic value. Output ONLY valid JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Synthesize this research into a strategy report:\\n\\nTOPIC: {{ $json.topic || $json.company }}\\n\\nMARKET ANALYSIS (Agent 1):\\n{{ JSON.stringify($json.market).substring(0, 3000) }}\\n\\nCOMPETITIVE INTELLIGENCE (Agent 2):\\n{{ JSON.stringify($json.competition).substring(0, 3000) }}\"\n    }\n  ],\n  \"temperature\": 0.4,\n  \"max_tokens\": 2500\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ra7a8b9c-d0e1-2345-0123-456789012345",
+      "name": "Agent 3 - Strategy Synthesizer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final assembly of the complete research report\nconst aiResponse = $input.first().json;\nconst content = aiResponse.choices[0].message.content;\nconst merged = $('Merge Agent Results').first().json;\n\nlet strategy;\ntry {\n  const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  strategy = JSON.parse(cleaned);\n} catch (e) {\n  strategy = {\n    executiveSummary: content.substring(0, 500),\n    strategicRecommendations: ['Manual review needed — AI synthesis failed'],\n    quickWins: ['Review raw market and competitor data below']\n  };\n}\n\nconst report = {\n  id: merged.id,\n  topic: merged.topic,\n  company: merged.company,\n  generatedAt: new Date().toISOString(),\n  agentsUsed: 3,\n  strategy: strategy,\n  market: merged.market,\n  competition: merged.competition,\n  metadata: {\n    depth: merged.depth,\n    processingTime: Date.now() - new Date(merged.timestamp).getTime()\n  }\n};\n\nreturn [{ json: report }];"
+      },
+      "id": "ra8b9c0d-e1f2-3456-1234-567890123456",
+      "name": "Assemble Final Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{{ $env.GOOGLE_SHEET_ID }}/values/Research!A:F:append",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GOOGLE_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"valueInputOption\": \"USER_ENTERED\",\n  \"values\": [[\n    \"{{ $json.generatedAt }}\",\n    \"{{ $json.id }}\",\n    \"{{ $json.topic }}\",\n    \"{{ $json.strategy.executiveSummary || '' }}\",\n    \"{{ ($json.strategy.quickWins || []).join('; ') }}\",\n    \"{{ ($json.strategy.keyFindings || []).join('; ') }}\"\n  ]]\n}",
+        "options": {}
+      },
+      "id": "ra9c0d1e-f2a3-4567-2345-678901234567",
+      "name": "Log to Sheets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "ra0d1e2f-a3b4-5678-3456-789012345678",
+      "name": "Respond with Report",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1540, 0]
+    }
+  ],
+  "connections": {
+    "Webhook - Research Request": {
+      "main": [
+        [{ "node": "Validate Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Request": {
+      "main": [
+        [
+          { "node": "Agent 1 - Market Analyst", "type": "main", "index": 0 },
+          { "node": "Agent 2 - Competitor Analyst", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Agent 1 - Market Analyst": {
+      "main": [
+        [{ "node": "Wait for Both Agents", "type": "main", "index": 0 }]
+      ]
+    },
+    "Agent 2 - Competitor Analyst": {
+      "main": [
+        [{ "node": "Wait for Both Agents", "type": "main", "index": 1 }]
+      ]
+    },
+    "Wait for Both Agents": {
+      "main": [
+        [{ "node": "Merge Agent Results", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Agent Results": {
+      "main": [
+        [{ "node": "Agent 3 - Strategy Synthesizer", "type": "main", "index": 0 }]
+      ]
+    },
+    "Agent 3 - Strategy Synthesizer": {
+      "main": [
+        [{ "node": "Assemble Final Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Assemble Final Report": {
+      "main": [
+        [
+          { "node": "Respond with Report", "type": "main", "index": 0 },
+          { "node": "Log to Sheets", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateId": "multi-agent-research-pipeline",
+    "instanceId": "production"
+  },
+  "tags": [
+    { "name": "AI", "id": "1" },
+    { "name": "Multi-Agent", "id": "19" },
+    { "name": "Research", "id": "20" },
+    { "name": "Competitive Intelligence", "id": "21" }
+  ]
+}

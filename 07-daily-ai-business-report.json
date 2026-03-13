@@ -1,0 +1,180 @@
+{
+  "name": "Daily AI Business Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-api-endpoint.com/api/business-metrics",
+        "authentication": "none",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        },
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+      "name": "Fetch Business Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\n// Format raw API data into a structured report object\nconst today = new Date().toISOString().split('T')[0];\n\n// Safely extract common business metrics (adapt keys to your API)\nconst revenue = data.revenue || data.total_revenue || data.sales || 0;\nconst orders = data.orders || data.order_count || data.total_orders || 0;\nconst visitors = data.visitors || data.sessions || data.page_views || 0;\nconst conversionRate = orders > 0 && visitors > 0\n  ? ((orders / visitors) * 100).toFixed(2)\n  : '0.00';\nconst avgOrderValue = orders > 0\n  ? (parseFloat(revenue) / orders).toFixed(2)\n  : '0.00';\n\n// Build a structured report\nconst report = {\n  date: today,\n  metrics: {\n    revenue: parseFloat(revenue).toFixed(2),\n    orders: parseInt(orders),\n    visitors: parseInt(visitors),\n    conversion_rate: conversionRate + '%',\n    avg_order_value: avgOrderValue\n  },\n  raw_data: data\n};\n\n// Build a plain-text summary for the AI to enhance\nconst summaryText = `Business Report for ${today}:\n- Revenue: $${report.metrics.revenue}\n- Orders: ${report.metrics.orders}\n- Visitors: ${report.metrics.visitors}\n- Conversion Rate: ${report.metrics.conversion_rate}\n- Average Order Value: $${report.metrics.avg_order_value}`;\n\nreturn [{\n  json: {\n    ...report,\n    summary_text: summaryText\n  }\n}];"
+      },
+      "id": "c3d4e5f6-a7b8-9012-cdef-123456789012",
+      "name": "Format Report Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.AI_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a concise business analyst. Given daily business metrics, write a short 3-5 sentence executive summary. Highlight wins, flag concerns, and suggest one action item. Use plain text suitable for Slack, no markdown headers.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"{{$json.summary_text}}\"\n    }\n  ],\n  \"max_tokens\": 300,\n  \"temperature\": 0.7\n}",
+        "options": {}
+      },
+      "id": "d4e5f6a7-b8c9-0123-defa-234567890123",
+      "name": "AI Generate Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $input.first().json;\nconst prevData = $node['Format Report Data'].json;\n\n// Extract the AI-generated summary text\nconst aiSummary = aiResponse.choices &&\n  aiResponse.choices[0] &&\n  aiResponse.choices[0].message &&\n  aiResponse.choices[0].message.content\n  ? aiResponse.choices[0].message.content.trim()\n  : 'AI summary unavailable.';\n\nconst m = prevData.metrics;\nconst date = prevData.date;\n\n// Build the Slack message\nconst slackMessage = [\n  `*Daily Business Report — ${date}*`,\n  '',\n  `*Key Metrics*`,\n  `• Revenue: $${m.revenue}`,\n  `• Orders: ${m.orders}`,\n  `• Visitors: ${m.visitors}`,\n  `• Conversion Rate: ${m.conversion_rate}`,\n  `• Avg Order Value: $${m.avg_order_value}`,\n  '',\n  `*AI Analysis*`,\n  aiSummary\n].join('\\n');\n\nreturn [{\n  json: {\n    slack_message: slackMessage,\n    date: date,\n    metrics: m,\n    ai_summary: aiSummary\n  }\n}];"
+      },
+      "id": "e5f6a7b8-c9d0-1234-efab-345678901234",
+      "name": "Format Slack Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#daily-reports",
+        "text": "={{$json.slack_message}}",
+        "otherOptions": {}
+      },
+      "id": "f6a7b8c9-d0e1-2345-fabc-456789012345",
+      "name": "Slack: Daily Report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1340, 300],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#alerts",
+        "text": "=*[ERROR] Daily Business Report Failed*\n\nDate: {{new Date().toISOString().split('T')[0]}}\nError: {{$json.message || 'Unknown error occurred during workflow execution.'}}\n\nPlease check the n8n execution log for details.",
+        "otherOptions": {}
+      },
+      "id": "a7b8c9d0-e1f2-3456-abcd-567890123456",
+      "name": "Slack: Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [900, 520],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [{ "node": "Fetch Business Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Business Data": {
+      "main": [
+        [{ "node": "Format Report Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Format Report Data": {
+      "main": [
+        [{ "node": "AI Generate Summary", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Generate Summary": {
+      "main": [
+        [{ "node": "Format Slack Message", "type": "main", "index": 0 }]
+      ]
+    },
+    "Format Slack Message": {
+      "main": [
+        [{ "node": "Slack: Daily Report", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "errorWorkflow": "",
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "",
+    "onError": "continueErrorOutput"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "ai" },
+    { "name": "reporting" },
+    { "name": "slack" },
+    { "name": "scheduled" },
+    { "name": "deepseek" }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "description": "Runs every day at 9 AM, fetches business metrics from a configurable API, uses DeepSeek AI to generate an executive summary, and posts the report to a Slack #daily-reports channel. If any step fails, an error alert is sent to #alerts.",
+    "onError": "Slack: Error Alert"
+  }
+}

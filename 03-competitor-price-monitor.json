@@ -1,0 +1,169 @@
+{
+  "name": "Competitor Price Monitor with AI Strategic Alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Configure your competitors and products here\nconst competitors = [\n  {\n    name: 'Competitor A',\n    url: 'https://competitor-a.com/products.json',\n    type: 'shopify'\n  },\n  {\n    name: 'Competitor B',\n    url: 'https://competitor-b.com/products.json',\n    type: 'shopify'\n  }\n];\n\n// Your own products for comparison\nconst myProducts = [\n  { sku: 'SKU-001', name: 'Product A', myPrice: 29.99 },\n  { sku: 'SKU-002', name: 'Product B', myPrice: 49.99 },\n  { sku: 'SKU-003', name: 'Product C', myPrice: 79.99 }\n];\n\nreturn competitors.map(c => ({ json: { competitor: c, myProducts } }));"
+      },
+      "id": "config",
+      "name": "Configure Competitors",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.competitor.url }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "fetch-prices",
+      "name": "Fetch Competitor Prices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst config = $('Configure Competitors').first().json;\nconst competitorName = config.competitor.name;\nconst myProducts = config.myProducts;\n\n// Parse Shopify products.json format\nconst products = response.products || [];\n\nconst priceData = products.map(p => {\n  const variant = p.variants?.[0] || {};\n  return {\n    competitor: competitorName,\n    title: p.title,\n    price: parseFloat(variant.price || 0),\n    compareAtPrice: parseFloat(variant.compare_at_price || 0),\n    available: variant.available,\n    updatedAt: p.updated_at,\n    productType: p.product_type\n  };\n});\n\n// Find matching products by fuzzy title match\nconst matches = [];\nmyProducts.forEach(my => {\n  const myNameLower = my.name.toLowerCase();\n  priceData.forEach(comp => {\n    const compNameLower = comp.title.toLowerCase();\n    // Simple word overlap matching\n    const myWords = myNameLower.split(/\\s+/);\n    const matchScore = myWords.filter(w => compNameLower.includes(w)).length / myWords.length;\n    if (matchScore >= 0.5) {\n      matches.push({\n        myProduct: my.name,\n        mySku: my.sku,\n        myPrice: my.myPrice,\n        competitor: competitorName,\n        competitorProduct: comp.title,\n        competitorPrice: comp.price,\n        priceDiff: (my.myPrice - comp.price).toFixed(2),\n        priceDiffPercent: (((my.myPrice - comp.price) / my.myPrice) * 100).toFixed(1),\n        competitorOnSale: comp.compareAtPrice > comp.price,\n        competitorAvailable: comp.available\n      });\n    }\n  });\n});\n\nconst timestamp = new Date().toISOString();\n\nreturn [{\n  json: {\n    competitor: competitorName,\n    totalProducts: priceData.length,\n    matches,\n    allPrices: priceData.slice(0, 50),\n    scrapedAt: timestamp\n  }\n}];"
+      },
+      "id": "parse-prices",
+      "name": "Parse & Match Prices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a competitive pricing analyst. Analyze competitor price data and provide strategic recommendations. Focus on: 1) Price gaps (where we're significantly higher/lower), 2) Sale patterns, 3) Stock availability opportunities, 4) Recommended price adjustments. Be specific with numbers.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Competitor: {{ $json.competitor }}\\nMatched products: {{ JSON.stringify($json.matches) }}\\n\\nAnalyze and provide pricing recommendations.\"\n    }\n  ],\n  \"temperature\": 0.5,\n  \"max_tokens\": 800\n}",
+        "options": {}
+      },
+      "id": "ai-analysis",
+      "name": "AI Price Strategy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const analysis = $input.first().json.choices[0].message.content;\nconst data = $('Parse & Match Prices').first().json;\n\n// Check for significant price changes (>10%)\nconst alerts = data.matches.filter(m => Math.abs(parseFloat(m.priceDiffPercent)) > 10);\nconst hasAlerts = alerts.length > 0;\n\nlet report = `🔍 *Competitor Monitor: ${data.competitor}*\\n`;\nreport += `⏰ ${data.scrapedAt}\\n\\n`;\n\nif (data.matches.length > 0) {\n  report += `📊 *Price Comparisons:*\\n`;\n  data.matches.forEach(m => {\n    const emoji = parseFloat(m.priceDiff) > 0 ? '🔴' : '🟢';\n    report += `${emoji} ${m.myProduct}: Mine $${m.myPrice} vs $${m.competitorPrice} (${m.priceDiffPercent}%)\\n`;\n  });\n}\n\nreport += `\\n🤖 *AI Strategy:*\\n${analysis}`;\n\nreturn [{\n  json: {\n    report,\n    hasAlerts,\n    alertCount: alerts.length,\n    competitor: data.competitor\n  }\n}];"
+      },
+      "id": "format-alert",
+      "name": "Format Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#pricing",
+          "mode": "name"
+        },
+        "text": "={{ $json.report }}",
+        "otherOptions": {}
+      },
+      "id": "send-slack",
+      "name": "Send to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1320, -100]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "list" },
+        "sheetName": { "__rl": true, "mode": "list" },
+        "columns": {
+          "mappingMode": "autoMapInputData"
+        },
+        "options": {}
+      },
+      "id": "log-sheets",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1320, 100]
+    }
+  ],
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          { "node": "Configure Competitors", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Configure Competitors": {
+      "main": [
+        [
+          { "node": "Fetch Competitor Prices", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Competitor Prices": {
+      "main": [
+        [
+          { "node": "Parse & Match Prices", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse & Match Prices": {
+      "main": [
+        [
+          { "node": "AI Price Strategy", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Price Strategy": {
+      "main": [
+        [
+          { "node": "Format Alert", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Alert": {
+      "main": [
+        [
+          { "node": "Send to Slack", "type": "main", "index": 0 },
+          { "node": "Log to Google Sheets", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

@@ -1,0 +1,223 @@
+{
+  "name": "AI Meeting Notes Summarizer - Action Items, Decisions & Follow-Up Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "summarize-meeting",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ms1a2b3c-d4e5-4678-abcd-ef1234567890",
+      "name": "Webhook: Receive Meeting Data",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "ai-meeting-summarizer"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and normalize incoming meeting data\nconst body = $input.first().json.body || $input.first().json;\n\nconst meetingTitle = (body.meetingTitle || body.title || '').trim();\nconst date = (body.date || '').trim();\nconst attendees = body.attendees || [];\nconst transcript = (body.transcript || '').trim();\nconst duration = body.duration || null;\n\n// Required field validation\nif (!meetingTitle) throw new Error('meetingTitle is required');\nif (!transcript) throw new Error('transcript is required — cannot summarize without meeting content');\nif (transcript.length < 50) throw new Error('transcript is too short to summarize (minimum 50 characters)');\n\n// Normalize attendees: accept array of strings or array of objects with name field\nlet normalizedAttendees = [];\nif (Array.isArray(attendees)) {\n  normalizedAttendees = attendees.map(a => {\n    if (typeof a === 'string') return a.trim();\n    if (typeof a === 'object' && a !== null) return (a.name || a.fullName || a.email || JSON.stringify(a)).trim();\n    return String(a).trim();\n  }).filter(a => a.length > 0);\n} else if (typeof attendees === 'string') {\n  normalizedAttendees = attendees.split(',').map(a => a.trim()).filter(a => a.length > 0);\n}\n\n// Normalize date\nlet normalizedDate = date;\nif (!date) {\n  normalizedDate = new Date().toISOString().split('T')[0];\n}\n\n// Normalize duration\nlet normalizedDuration = null;\nif (duration !== null && duration !== undefined) {\n  const parsed = parseInt(duration, 10);\n  normalizedDuration = isNaN(parsed) ? null : parsed;\n}\n\n// Truncate transcript if extremely long (keep first 12000 chars to stay within token limits)\nconst truncatedTranscript = transcript.length > 12000\n  ? transcript.substring(0, 12000) + '\\n[Transcript truncated for processing]'\n  : transcript;\n\nreturn [{\n  json: {\n    meetingTitle,\n    date: normalizedDate,\n    attendees: normalizedAttendees,\n    attendeeCount: normalizedAttendees.length,\n    transcript: truncatedTranscript,\n    duration: normalizedDuration,\n    meetingId: 'MTG-' + Date.now(),\n    receivedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "ms2b3c4d-e5f6-4789-bcde-f12345678901",
+      "name": "Validate Meeting Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.DEEPSEEK_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert meeting analyst and executive assistant. Analyze the provided meeting transcript and return a comprehensive JSON summary that helps teams stay aligned and accountable.\\n\\nYou MUST return a JSON object with these exact fields:\\n\\n1. executiveSummary: string — 2-3 sentences capturing the meeting's purpose, main outcomes, and overall result\\n2. keyDecisions: array of objects, each with:\\n   - decision: string (what was decided)\\n   - owner: string (person responsible for driving this decision forward; use 'Team' if collective)\\n   - deadline: string (target date or timeframe, e.g. 'by Friday', 'Q2 2026', 'ASAP'; use 'Not specified' if unclear)\\n3. actionItems: array of objects, each with:\\n   - task: string (specific actionable task)\\n   - assignee: string (person responsible; use 'Unassigned' if not clear)\\n   - priority: string — one of: urgent, high, medium, low\\n   - dueDate: string (target date or 'Not specified')\\n4. discussionTopics: array of objects, each with:\\n   - topic: string (subject discussed)\\n   - summary: string (brief summary of the discussion, 1-2 sentences)\\n   - outcome: string — one of: decided, tabled, in_progress, no_conclusion, delegated\\n5. openQuestions: array of strings — unresolved questions or issues that need follow-up\\n6. followUpRequired: boolean — true if there are urgent action items OR open questions OR tabled topics that need a follow-up meeting\\n7. nextMeetingAgenda: array of strings — suggested agenda items for the follow-up meeting (empty array if followUpRequired is false)\\n8. sentiment: string — one of: productive, neutral, contentious, mixed — overall tone of the meeting\\n9. meetingEfficiency: integer from 1 to 10 — how efficiently time was used (10 = highly focused, clear outcomes; 1 = largely unproductive, no clear outcomes)\\n10. participationBalance: object with:\\n    - mostActive: string (name of person who spoke most, or 'Unknown' if not determinable)\\n    - leastActive: string (name of person who spoke least, or 'Unknown' if not determinable)\\n    - notes: string (brief observation about participation dynamics, e.g., 'Discussion was dominated by two participants' or 'Balanced participation across all attendees')\\n\\nOutput ONLY valid JSON with no markdown, no code fences, no extra text.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Analyze this meeting transcript and generate a structured summary:\\n\\nMeeting ID: {{ $json.meetingId }}\\nMeeting Title: {{ $json.meetingTitle }}\\nDate: {{ $json.date }}\\nDuration: {{ $json.duration ? $json.duration + ' minutes' : 'Not specified' }}\\nAttendees ({{ $json.attendeeCount }}): {{ $json.attendees.join(', ') || 'Not specified' }}\\n\\n--- TRANSCRIPT ---\\n{{ $json.transcript }}\\n--- END TRANSCRIPT ---\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 2500\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ms3c4d5e-f6a7-4890-cdef-012345678902",
+      "name": "AI: Summarize Meeting",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response and validate structure\nconst aiResponse = $input.first().json;\nconst meeting = $('Validate Meeting Input').first().json;\n\nconst content = aiResponse.choices?.[0]?.message?.content || '';\n\nlet analysis;\ntry {\n  const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  analysis = JSON.parse(cleaned);\n} catch (e) {\n  // Fallback if JSON parse fails\n  analysis = {\n    executiveSummary: 'Meeting summary could not be generated automatically. Manual review required.',\n    keyDecisions: [],\n    actionItems: [],\n    discussionTopics: [],\n    openQuestions: ['AI analysis failed — please review transcript manually'],\n    followUpRequired: true,\n    nextMeetingAgenda: ['Review meeting transcript manually', 'Identify action items and owners'],\n    sentiment: 'neutral',\n    meetingEfficiency: 5,\n    participationBalance: {\n      mostActive: 'Unknown',\n      leastActive: 'Unknown',\n      notes: 'AI analysis failed — participation data unavailable'\n    }\n  };\n}\n\n// Validate and normalize arrays\nconst validSentiments = ['productive', 'neutral', 'contentious', 'mixed'];\nconst validPriorities = ['urgent', 'high', 'medium', 'low'];\nconst validOutcomes = ['decided', 'tabled', 'in_progress', 'no_conclusion', 'delegated'];\n\nconst keyDecisions = Array.isArray(analysis.keyDecisions)\n  ? analysis.keyDecisions.map(d => ({\n      decision: d.decision || '',\n      owner: d.owner || 'Team',\n      deadline: d.deadline || 'Not specified'\n    }))\n  : [];\n\nconst actionItems = Array.isArray(analysis.actionItems)\n  ? analysis.actionItems.map(a => ({\n      task: a.task || '',\n      assignee: a.assignee || 'Unassigned',\n      priority: validPriorities.includes(a.priority) ? a.priority : 'medium',\n      dueDate: a.dueDate || 'Not specified'\n    }))\n  : [];\n\nconst discussionTopics = Array.isArray(analysis.discussionTopics)\n  ? analysis.discussionTopics.map(t => ({\n      topic: t.topic || '',\n      summary: t.summary || '',\n      outcome: validOutcomes.includes(t.outcome) ? t.outcome : 'no_conclusion'\n    }))\n  : [];\n\nconst openQuestions = Array.isArray(analysis.openQuestions)\n  ? analysis.openQuestions.filter(q => typeof q === 'string' && q.trim().length > 0)\n  : [];\n\nconst nextMeetingAgenda = Array.isArray(analysis.nextMeetingAgenda)\n  ? analysis.nextMeetingAgenda.filter(item => typeof item === 'string' && item.trim().length > 0)\n  : [];\n\nconst participationBalance = (typeof analysis.participationBalance === 'object' && analysis.participationBalance !== null)\n  ? {\n      mostActive: analysis.participationBalance.mostActive || 'Unknown',\n      leastActive: analysis.participationBalance.leastActive || 'Unknown',\n      notes: analysis.participationBalance.notes || ''\n    }\n  : { mostActive: 'Unknown', leastActive: 'Unknown', notes: '' };\n\nconst urgentActionItems = actionItems.filter(a => a.priority === 'urgent');\nconst followUpRequired = typeof analysis.followUpRequired === 'boolean'\n  ? analysis.followUpRequired\n  : (openQuestions.length > 0 || urgentActionItems.length > 0);\n\nconst result = {\n  ...meeting,\n  executiveSummary: analysis.executiveSummary || '',\n  keyDecisions,\n  actionItems,\n  discussionTopics,\n  openQuestions,\n  followUpRequired,\n  nextMeetingAgenda,\n  sentiment: validSentiments.includes(analysis.sentiment) ? analysis.sentiment : 'neutral',\n  meetingEfficiency: (typeof analysis.meetingEfficiency === 'number' && analysis.meetingEfficiency >= 1 && analysis.meetingEfficiency <= 10)\n    ? Math.round(analysis.meetingEfficiency)\n    : 5,\n  participationBalance,\n  // Computed summary stats\n  actionItemCount: actionItems.length,\n  urgentActionItemCount: urgentActionItems.length,\n  decisionCount: keyDecisions.length,\n  openQuestionCount: openQuestions.length,\n  needsUrgentFollowUp: followUpRequired || urgentActionItems.length > 0,\n  processedAt: new Date().toISOString()\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "ms4d5e6f-a7b8-4901-def0-123456789003",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.needsUrgentFollowUp }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "ms5e6f7a-b8c9-4012-ef01-234567890004",
+      "name": "IF: Follow-Up Required or Urgent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"MEETING FOLLOW-UP REQUIRED: {{ $json.meetingTitle }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Meeting ID:* {{ $json.meetingId }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Date:* {{ $json.date }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Attendees:* {{ $json.attendees.join(', ') || 'N/A' }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Duration:* {{ $json.duration ? $json.duration + ' min' : 'Not specified' }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Efficiency Score:* {{ $json.meetingEfficiency }}/10\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Sentiment:* {{ $json.sentiment }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Action Items:* {{ $json.actionItemCount }} ({{ $json.urgentActionItemCount }} urgent)\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Decisions Made:* {{ $json.decisionCount }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Open Questions:* {{ $json.openQuestionCount }}\" }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Executive Summary:*\\n{{ $json.executiveSummary }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Urgent Action Items:*\\n{{ $json.actionItems.filter(a => a.priority === 'urgent').map(a => '- ' + a.task + ' → ' + a.assignee + ' (due: ' + a.dueDate + ')').join('\\n') || 'None' }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Open Questions:*\\n{{ $json.openQuestions.map(q => '- ' + q).join('\\n') || 'None' }}\\n\\n*Next Meeting Agenda Suggestions:*\\n{{ $json.nextMeetingAgenda.map(item => '- ' + item).join('\\n') || 'None' }}\"\n      }\n    }\n  ]\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ms6f7a8b-c9d0-4123-f012-345678900005",
+      "name": "Slack: Urgent Follow-Up Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -160]
+    },
+    {
+      "parameters": {
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{{ $env.GOOGLE_SHEET_ID || 'YOUR_GOOGLE_SHEET_ID' }}/values/MeetingSummaries!A:P:append",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GOOGLE_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"valueInputOption\": \"USER_ENTERED\",\n  \"values\": [[\n    \"{{ $json.processedAt }}\",\n    \"{{ $json.meetingId }}\",\n    \"{{ $json.meetingTitle }}\",\n    \"{{ $json.date }}\",\n    \"{{ $json.attendees.join(', ') }}\",\n    \"{{ $json.attendeeCount }}\",\n    \"{{ $json.duration || '' }}\",\n    \"{{ $json.executiveSummary.replace(/\"/g, '\\\"') }}\",\n    \"{{ $json.actionItemCount }}\",\n    \"{{ $json.urgentActionItemCount }}\",\n    \"{{ $json.decisionCount }}\",\n    \"{{ $json.openQuestionCount }}\",\n    \"{{ $json.sentiment }}\",\n    \"{{ $json.meetingEfficiency }}\",\n    \"{{ $json.followUpRequired }}\",\n    \"{{ $json.participationBalance.mostActive }}\"\n  ]]\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ms7a8b9c-d0e1-4234-0123-456789000006",
+      "name": "Google Sheets: Log Meeting Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"meetingId\": \"{{ $json.meetingId }}\",\n  \"meetingTitle\": \"{{ $json.meetingTitle }}\",\n  \"date\": \"{{ $json.date }}\",\n  \"analysis\": {\n    \"executiveSummary\": {{ JSON.stringify($json.executiveSummary) }},\n    \"keyDecisions\": {{ JSON.stringify($json.keyDecisions) }},\n    \"actionItems\": {{ JSON.stringify($json.actionItems) }},\n    \"discussionTopics\": {{ JSON.stringify($json.discussionTopics) }},\n    \"openQuestions\": {{ JSON.stringify($json.openQuestions) }},\n    \"followUpRequired\": {{ $json.followUpRequired }},\n    \"nextMeetingAgenda\": {{ JSON.stringify($json.nextMeetingAgenda) }}\n  },\n  \"insights\": {\n    \"sentiment\": \"{{ $json.sentiment }}\",\n    \"meetingEfficiency\": {{ $json.meetingEfficiency }},\n    \"participationBalance\": {{ JSON.stringify($json.participationBalance) }}\n  },\n  \"stats\": {\n    \"actionItemCount\": {{ $json.actionItemCount }},\n    \"urgentActionItemCount\": {{ $json.urgentActionItemCount }},\n    \"decisionCount\": {{ $json.decisionCount }},\n    \"openQuestionCount\": {{ $json.openQuestionCount }},\n    \"attendeeCount\": {{ $json.attendeeCount }}\n  },\n  \"processedAt\": \"{{ $json.processedAt }}\"\n}",
+        "options": {}
+      },
+      "id": "ms8b9c0d-e1f2-4345-1234-567890000007",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1540, 0]
+    }
+  ],
+  "connections": {
+    "Webhook: Receive Meeting Data": {
+      "main": [
+        [{ "node": "Validate Meeting Input", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Meeting Input": {
+      "main": [
+        [{ "node": "AI: Summarize Meeting", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI: Summarize Meeting": {
+      "main": [
+        [{ "node": "Parse AI Response", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [{ "node": "IF: Follow-Up Required or Urgent?", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF: Follow-Up Required or Urgent?": {
+      "main": [
+        [{ "node": "Slack: Urgent Follow-Up Alert", "type": "main", "index": 0 }],
+        [{ "node": "Google Sheets: Log Meeting Summary", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack: Urgent Follow-Up Alert": {
+      "main": [
+        [{ "node": "Google Sheets: Log Meeting Summary", "type": "main", "index": 0 }]
+      ]
+    },
+    "Google Sheets: Log Meeting Summary": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "meetings" },
+    { "name": "summarization" },
+    { "name": "AI" },
+    { "name": "action-items" },
+    { "name": "productivity" },
+    { "name": "deepseek" },
+    { "name": "webhook" },
+    { "name": "automation" }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "templateId": "ai-meeting-summarizer",
+    "instanceId": "production",
+    "description": "Receives meeting data (title, date, attendees, transcript, duration) via POST webhook, validates and normalizes input, sends the transcript to DeepSeek AI for deep analysis (executive summary, key decisions with owners and deadlines, action items with assignees and priorities, discussion topics with outcomes, open questions, follow-up requirements, next meeting agenda suggestions, sentiment analysis, efficiency scoring, and participation balance), routes meetings with urgent action items or required follow-ups to a Slack alert channel, logs all summaries to Google Sheets, and returns the full structured analysis as a JSON response."
+  }
+}

@@ -1,0 +1,273 @@
+{
+  "name": "AI Upwork Job Hunter — Auto-Find & Score Matching Jobs",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 4
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Run Every 4 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Define your search queries and scoring criteria\nconst searches = [\n  { query: 'Claude Code', weight: 10 },\n  { query: 'MCP server', weight: 10 },\n  { query: 'n8n automation', weight: 9 },\n  { query: 'AI voice agent', weight: 8 },\n  { query: 'AI automation', weight: 7 },\n  { query: 'GoHighLevel AI', weight: 7 },\n  { query: 'Claude API', weight: 6 }\n];\n\n// Skills to match against job descriptions\nconst mySkills = [\n  'claude code', 'mcp', 'n8n', 'ai agent', 'voice agent',\n  'typescript', 'python', 'node.js', 'react', 'shopify',\n  'automation', 'workflow', 'deepseek', 'openai', 'chatbot',\n  'gohighlevel', 'zapier', 'make.com'\n];\n\nreturn [{ json: { searches, mySkills, timestamp: new Date().toISOString() } }];"
+      },
+      "id": "config-searches",
+      "name": "Configure Search Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer $env.DEEPSEEK_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"temperature\": 0.3,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a job matching AI. Given a list of search queries with weights and a developer's skill set, generate RSS feed URLs for Upwork job searches and scoring criteria. Return JSON with: { \\\"searchUrls\\\": [{ \\\"query\\\": string, \\\"url\\\": string, \\\"weight\\\": number }], \\\"scoringPrompt\\\": string (a prompt to score individual jobs 1-100 based on skill match, budget, and duration fit) }\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify({ searches: $json.searches, skills: $json.mySkills }) }}\n    }\n  ]\n}"
+      },
+      "id": "ai-generate-searches",
+      "name": "AI: Generate Search Strategy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\n\n// Parse AI response\nlet aiResult;\ntry {\n  const content = input.choices[0].message.content;\n  aiResult = JSON.parse(content);\n} catch (e) {\n  // Fallback: generate Upwork RSS URLs directly\n  const searches = [\n    { query: 'Claude Code', url: 'https://www.upwork.com/ab/feed/jobs/rss?q=Claude+Code&sort=recency', weight: 10 },\n    { query: 'MCP server', url: 'https://www.upwork.com/ab/feed/jobs/rss?q=MCP+server&sort=recency', weight: 10 },\n    { query: 'n8n automation', url: 'https://www.upwork.com/ab/feed/jobs/rss?q=n8n+automation&sort=recency', weight: 9 },\n    { query: 'AI voice agent', url: 'https://www.upwork.com/ab/feed/jobs/rss?q=AI+voice+agent&sort=recency', weight: 8 },\n    { query: 'AI automation', url: 'https://www.upwork.com/ab/feed/jobs/rss?q=AI+automation&sort=recency', weight: 7 }\n  ];\n  aiResult = { searchUrls: searches, scoringPrompt: 'Score 1-100 based on skill match' };\n}\n\n// Output each search URL as a separate item for parallel processing\nconst items = (aiResult.searchUrls || []).map(s => ({\n  json: {\n    query: s.query,\n    url: s.url || `https://www.upwork.com/ab/feed/jobs/rss?q=${encodeURIComponent(s.query)}&sort=recency`,\n    weight: s.weight,\n    scoringPrompt: aiResult.scoringPrompt || 'Score based on skill match'\n  }\n}));\n\nreturn items.length > 0 ? items : [{ json: { error: 'No search URLs generated' } }];"
+      },
+      "id": "parse-search-strategy",
+      "name": "Parse Search URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-rss",
+      "name": "Fetch Upwork RSS Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst rssText = input.data || input.body || '';\n\n// Simple RSS XML parser\nconst jobs = [];\nconst itemRegex = /<item>(.*?)<\\/item>/gs;\nlet match;\n\nwhile ((match = itemRegex.exec(rssText)) !== null) {\n  const item = match[1];\n  const getTag = (tag) => {\n    const r = new RegExp(`<${tag}[^>]*>(?:<!\\\\[CDATA\\\\[)?(.*?)(?:\\\\]\\\\]>)?<\\\\/${tag}>`, 's');\n    const m = item.match(r);\n    return m ? m[1].trim() : '';\n  };\n\n  jobs.push({\n    title: getTag('title'),\n    link: getTag('link'),\n    description: getTag('description').substring(0, 500),\n    pubDate: getTag('pubDate'),\n    query: input.query || 'unknown'\n  });\n}\n\n// Return only jobs from last 24 hours\nconst oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);\nconst recentJobs = jobs.filter(j => {\n  try { return new Date(j.pubDate) > oneDayAgo; } catch(e) { return true; }\n});\n\nreturn recentJobs.length > 0 \n  ? recentJobs.map(j => ({ json: j }))\n  : [{ json: { title: 'No new jobs', query: input.query || 'unknown', link: '', description: '' } }];"
+      },
+      "id": "parse-rss-jobs",
+      "name": "Parse RSS → Job List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "filter-real-jobs",
+              "leftValue": "={{ $json.link }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "filter-real-jobs",
+      "name": "Has Real Jobs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer $env.DEEPSEEK_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"temperature\": 0.3,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a job match scorer. Score this Upwork job 1-100 for a developer with these skills: Claude Code (expert), MCP server development (expert), n8n workflow automation (expert), TypeScript, Python, Node.js, React, AI/LLM integration, Shopify, voice agents (Vapi/Retell), multi-agent systems. The developer has 18 n8n templates, 13 Claude Code skills, 2 MCP servers on npm. Score based on: skill_match (0-40), budget_attractiveness (0-30), duration_fit (0-15), win_probability (0-15). Return JSON: { \\\"score\\\": number, \\\"skill_match\\\": number, \\\"budget_score\\\": number, \\\"duration_score\\\": number, \\\"win_score\\\": number, \\\"reasoning\\\": string, \\\"suggested_proposal_number\\\": string (from existing proposals #1-42 if a match exists, or 'custom'), \\\"key_selling_points\\\": [string] }\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify({ title: $json.title, description: $json.description, link: $json.link }) }}\n    }\n  ]\n}"
+      },
+      "id": "ai-score-job",
+      "name": "AI: Score Job Match",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, -160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\n\nlet scoring;\ntry {\n  const content = input.choices[0].message.content;\n  scoring = JSON.parse(content);\n} catch (e) {\n  scoring = { score: 50, reasoning: 'Could not parse AI scoring', key_selling_points: [] };\n}\n\n// Combine job info with scoring\nconst jobTitle = $('Parse RSS → Job List').first().json.title;\nconst jobLink = $('Parse RSS → Job List').first().json.link;\nconst jobQuery = $('Parse RSS → Job List').first().json.query;\n\nreturn [{\n  json: {\n    title: jobTitle,\n    link: jobLink,\n    query: jobQuery,\n    score: scoring.score || 50,\n    skill_match: scoring.skill_match || 0,\n    budget_score: scoring.budget_score || 0,\n    reasoning: scoring.reasoning || '',\n    suggested_proposal: scoring.suggested_proposal_number || 'custom',\n    key_selling_points: (scoring.key_selling_points || []).join(', '),\n    scored_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "parse-scoring",
+      "name": "Parse Job Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, -160]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "high-score",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "high-score-check",
+      "name": "Score >= 70?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1980, -160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "$env.SLACK_WEBHOOK_URL",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": { \"type\": \"plain_text\", \"text\": \"\\ud83d\\udea8 High-Match Job Alert (Score: {{ $json.score }}/100)\" }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*{{ $json.title }}*\\n<{{ $json.link }}|View on Upwork>\" }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Skill Match:* {{ $json.skill_match }}/40\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Budget:* {{ $json.budget_score }}/30\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Search:* {{ $json.query }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Use Proposal:* #{{ $json.suggested_proposal }}\" }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Why:* {{ $json.reasoning }}\" }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": { \"type\": \"mrkdwn\", \"text\": \"*Key Points:* {{ $json.key_selling_points }}\" }\n    }\n  ]\n}"
+      },
+      "id": "slack-alert",
+      "name": "Slack: High-Match Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, -320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/$env.GOOGLE_SHEET_ID/values/Job%20Tracker!A:J:append?valueInputOption=USER_ENTERED",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer $env.GOOGLE_ACCESS_TOKEN"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"values\": [[\n    \"{{ $json.scored_at }}\",\n    \"{{ $json.title }}\",\n    \"{{ $json.link }}\",\n    \"{{ $json.query }}\",\n    {{ $json.score }},\n    {{ $json.skill_match }},\n    {{ $json.budget_score }},\n    \"{{ $json.suggested_proposal }}\",\n    \"{{ $json.reasoning }}\",\n    \"{{ $json.key_selling_points }}\"\n  ]]\n}"
+      },
+      "id": "log-to-sheets",
+      "name": "Google Sheets: Log Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, 0]
+    }
+  ],
+  "connections": {
+    "Run Every 4 Hours": {
+      "main": [[{ "node": "Configure Search Queries", "type": "main", "index": 0 }]]
+    },
+    "Configure Search Queries": {
+      "main": [[{ "node": "AI: Generate Search Strategy", "type": "main", "index": 0 }]]
+    },
+    "AI: Generate Search Strategy": {
+      "main": [[{ "node": "Parse Search URLs", "type": "main", "index": 0 }]]
+    },
+    "Parse Search URLs": {
+      "main": [[{ "node": "Fetch Upwork RSS Feed", "type": "main", "index": 0 }]]
+    },
+    "Fetch Upwork RSS Feed": {
+      "main": [[{ "node": "Parse RSS → Job List", "type": "main", "index": 0 }]]
+    },
+    "Parse RSS → Job List": {
+      "main": [[{ "node": "Has Real Jobs?", "type": "main", "index": 0 }]]
+    },
+    "Has Real Jobs?": {
+      "main": [
+        [{ "node": "AI: Score Job Match", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "AI: Score Job Match": {
+      "main": [[{ "node": "Parse Job Score", "type": "main", "index": 0 }]]
+    },
+    "Parse Job Score": {
+      "main": [[{ "node": "Score >= 70?", "type": "main", "index": 0 }]]
+    },
+    "Score >= 70?": {
+      "main": [
+        [
+          { "node": "Slack: High-Match Alert", "type": "main", "index": 0 },
+          { "node": "Google Sheets: Log Job", "type": "main", "index": 0 }
+        ],
+        [{ "node": "Google Sheets: Log Job", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateId": "upwork-job-hunter",
+    "instanceId": "survival-engine"
+  }
+}

@@ -1,0 +1,321 @@
+{
+  "name": "AI Invoice Categorizer for Accounting & Finance Firms",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "categorize-invoice",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ic111111-aaaa-4bbb-8ccc-dddddddddd01",
+      "name": "Invoice Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "categorize-invoice-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-vendor-name",
+              "leftValue": "={{ $json.body.vendorName }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "check-amount",
+              "leftValue": "={{ $json.body.amount }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ic222222-bbbb-4ccc-8ddd-eeeeeeeeee02",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'system', content: 'You are an expert accounting AI that categorizes business invoices for bookkeeping and tax purposes. You will receive invoice details and must output ONLY valid JSON with no markdown, no extra text, using exactly this structure: { \"category\": \"one of: Office Supplies, Software & SaaS, Professional Services, Travel & Entertainment, Marketing & Advertising, Utilities, Equipment, Insurance, Rent & Facilities, Other\", \"subcategory\": \"more specific subcategory within the main category\", \"taxDeductible\": true, \"suggestedGLCode\": \"standard GL account code as a string, e.g. 6200 for Office Supplies\", \"confidence\": 85, \"notes\": \"brief explanation of the categorization decision and any relevant accounting notes\", \"flagged\": false, \"flagReason\": \"reason why the amount seems unusual for this category, or empty string if not flagged\" }. Rules: category must be exactly one of the 10 listed values. taxDeductible should reflect standard US tax rules for the category. suggestedGLCode should use standard chart-of-accounts codes (e.g. 5000s for COGS, 6000s for operating expenses, 7000s for other expenses). confidence is an integer from 1 to 100. flagged must be true if the amount seems unusually high or low for the category (e.g., $50,000 for Office Supplies or $1 for Professional Services). If flagged is false, flagReason must be an empty string.' }, { role: 'user', content: 'Categorize this invoice:\\nVendor: ' + $json.body.vendorName + '\\nAmount: $' + $json.body.amount + '\\nDescription: ' + ($json.body.description || 'No description provided') + '\\nDate: ' + ($json.body.date || 'Not specified') + '\\nAccount Number: ' + ($json.body.accountNumber || 'Not provided') }], temperature: 0.2, max_tokens: 800 }) }}",
+        "options": {}
+      },
+      "id": "ic333333-cccc-4ddd-8eee-ffffffff0003",
+      "name": "AI Categorize Invoice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 240],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deepseek-api",
+          "name": "DeepSeek API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $input.first().json;\nconst webhookData = $('Validate Input').first().json.body;\n\n// Extract AI message content\nconst rawContent = aiResponse.choices?.[0]?.message?.content || '{}';\n\n// Strip any markdown code fences if present\nconst cleaned = rawContent\n  .replace(/```json\\n?/g, '')\n  .replace(/```\\n?/g, '')\n  .trim();\n\nlet result;\ntry {\n  result = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error('Failed to parse AI response as JSON. Raw: ' + cleaned.substring(0, 300));\n}\n\n// Valid categories\nconst validCategories = [\n  'Office Supplies',\n  'Software & SaaS',\n  'Professional Services',\n  'Travel & Entertainment',\n  'Marketing & Advertising',\n  'Utilities',\n  'Equipment',\n  'Insurance',\n  'Rent & Facilities',\n  'Other'\n];\n\n// Normalize and validate\nconst category = validCategories.includes(result.category) ? result.category : 'Other';\nconst subcategory = result.subcategory || '';\nconst taxDeductible = result.taxDeductible === true || result.taxDeductible === 'true';\nconst suggestedGLCode = String(result.suggestedGLCode || '');\nconst confidence = Math.min(100, Math.max(1, Math.round(Number(result.confidence) || 50)));\nconst notes = result.notes || '';\nconst flagged = result.flagged === true || result.flagged === 'true';\nconst flagReason = flagged ? (result.flagReason || 'Amount flagged as unusual for this category') : '';\n\n// Parse amount as number\nconst amountRaw = webhookData.amount;\nconst amount = parseFloat(String(amountRaw).replace(/[^0-9.]/g, '')) || 0;\n\nreturn [{\n  json: {\n    // Original invoice data\n    vendorName: webhookData.vendorName || '',\n    amount,\n    description: webhookData.description || '',\n    date: webhookData.date || new Date().toISOString().split('T')[0],\n    accountNumber: webhookData.accountNumber || '',\n    // AI categorization results\n    category,\n    subcategory,\n    taxDeductible,\n    suggestedGLCode,\n    confidence,\n    notes,\n    flagged,\n    flagReason,\n    // Metadata\n    categorizedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "ic444444-dddd-4eee-8fff-000000000004",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-flagged",
+              "leftValue": "={{ $json.flagged }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ic555555-eeee-4fff-8000-111111111105",
+      "name": "Flagged? (Unusual Amount)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1140, 240]
+    },
+    {
+      "parameters": {
+        "channel": "#accounting-alerts",
+        "text": "=:rotating_light: *INVOICE FLAGGED — UNUSUAL AMOUNT*\n\n*Vendor:* {{ $json.vendorName }}\n*Amount:* ${{ $json.amount.toLocaleString() }}\n*Date:* {{ $json.date }}\n*Account #:* {{ $json.accountNumber || 'N/A' }}\n\n*AI Categorization:*\n• Category: {{ $json.category }}\n• Subcategory: {{ $json.subcategory }}\n• GL Code: {{ $json.suggestedGLCode }}\n• Tax Deductible: {{ $json.taxDeductible ? 'Yes' : 'No' }}\n• AI Confidence: {{ $json.confidence }}%\n\n*Flag Reason:* {{ $json.flagReason }}\n\n*Description:* {{ $json.description || 'No description provided' }}\n\n*Notes:* {{ $json.notes }}\n\n_Please review this invoice before posting. Categorized at {{ $json.categorizedAt }}_",
+        "otherOptions": {}
+      },
+      "id": "ic666666-ffff-4000-8111-222222222206",
+      "name": "Slack Flag Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1360, 160],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-creds",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "your-spreadsheet-id",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Invoice Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Categorized At": "={{ $('Parse AI Response').first().json.categorizedAt }}",
+            "Vendor Name": "={{ $('Parse AI Response').first().json.vendorName }}",
+            "Amount": "={{ $('Parse AI Response').first().json.amount }}",
+            "Date": "={{ $('Parse AI Response').first().json.date }}",
+            "Account Number": "={{ $('Parse AI Response').first().json.accountNumber }}",
+            "Description": "={{ $('Parse AI Response').first().json.description }}",
+            "Category": "={{ $('Parse AI Response').first().json.category }}",
+            "Subcategory": "={{ $('Parse AI Response').first().json.subcategory }}",
+            "GL Code": "={{ $('Parse AI Response').first().json.suggestedGLCode }}",
+            "Tax Deductible": "={{ $('Parse AI Response').first().json.taxDeductible }}",
+            "Flagged": "={{ $('Parse AI Response').first().json.flagged }}",
+            "Flag Reason": "={{ $('Parse AI Response').first().json.flagReason }}",
+            "AI Confidence": "={{ $('Parse AI Response').first().json.confidence }}",
+            "Notes": "={{ $('Parse AI Response').first().json.notes }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "ic777777-0000-4111-8222-333333333307",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1580, 360],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-creds",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, vendorName: $('Parse AI Response').first().json.vendorName, amount: $('Parse AI Response').first().json.amount, date: $('Parse AI Response').first().json.date, accountNumber: $('Parse AI Response').first().json.accountNumber, category: $('Parse AI Response').first().json.category, subcategory: $('Parse AI Response').first().json.subcategory, taxDeductible: $('Parse AI Response').first().json.taxDeductible, suggestedGLCode: $('Parse AI Response').first().json.suggestedGLCode, confidence: $('Parse AI Response').first().json.confidence, notes: $('Parse AI Response').first().json.notes, flagged: $('Parse AI Response').first().json.flagged, flagReason: $('Parse AI Response').first().json.flagReason, categorizedAt: $('Parse AI Response').first().json.categorizedAt }) }}",
+        "options": {}
+      },
+      "id": "ic888888-1111-4222-8333-444444444408",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1800, 360]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'Validation failed: vendorName and amount are required and must not be empty' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "ic999999-2222-4333-8444-555555555509",
+      "name": "Respond Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [700, 440]
+    }
+  ],
+  "connections": {
+    "Invoice Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "AI Categorize Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Categorize Invoice": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Flagged? (Unusual Amount)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flagged? (Unusual Amount)": {
+      "main": [
+        [
+          {
+            "node": "Slack Flag Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Flag Alert": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "finance",
+      "id": "finance-tag"
+    },
+    {
+      "name": "ai",
+      "id": "ai-tag"
+    },
+    {
+      "name": "invoice-processing",
+      "id": "invoice-processing-tag"
+    }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "description": "Receives invoice details via POST webhook (vendorName, amount, description, date, accountNumber), validates that vendorName and amount are present, sends to DeepSeek AI for structured categorization (category from 10 standard accounting categories, subcategory, taxDeductible, suggestedGLCode, confidence 1-100, notes, flagged for unusual amounts, flagReason), routes flagged invoices to Slack #accounting-alerts for human review, logs every invoice to Google Sheets with all 14 fields, and returns the full categorization as a JSON response. Designed for accounting and finance firms to automate invoice classification and GL code assignment."
+  }
+}

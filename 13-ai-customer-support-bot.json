@@ -1,0 +1,245 @@
+{
+  "name": "AI Customer Support Bot - Auto-Classify & Respond to Tickets",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-ticket",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cs1a2b3c-d4e5-6789-abcd-ef1234567890",
+      "name": "Webhook - New Ticket",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "support-ticket-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and structure incoming support ticket\nconst body = $input.first().json.body || $input.first().json;\n\nconst ticket = {\n  id: body.id || 'T-' + Date.now(),\n  customerName: body.customerName || body.name || 'Customer',\n  customerEmail: body.customerEmail || body.email || '',\n  subject: body.subject || 'General Inquiry',\n  message: body.message || body.body || body.text || '',\n  orderId: body.orderId || body.order_id || '',\n  product: body.product || '',\n  channel: body.channel || 'email',\n  language: body.language || 'en',\n  timestamp: new Date().toISOString(),\n  previousMessages: body.previousMessages || []\n};\n\nif (!ticket.message) {\n  throw new Error('Ticket message is required');\n}\n\nticket.messageLength = ticket.message.length;\nticket.hasOrderRef = !!ticket.orderId;\n\nreturn [{ json: ticket }];"
+      },
+      "id": "cs2b3c4d-e5f6-7890-bcde-f12345678901",
+      "name": "Validate Ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.AI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a customer support ticket classifier and responder. Analyze the ticket and return a JSON object with:\\n\\n1. category: one of [billing, shipping, product_issue, returns, technical, account, general]\\n2. priority: one of [urgent, high, medium, low]\\n3. sentiment: one of [angry, frustrated, neutral, positive]\\n4. intent: brief description of what the customer wants\\n5. suggestedResponse: a professional, empathetic response that addresses the customer's concern (200-400 words)\\n6. internalNotes: notes for the support team about this ticket\\n7. escalate: boolean - true if this needs human review (angry sentiment, complex issue, refund request over $100, legal mention)\\n8. tags: array of relevant tags\\n9. estimatedResolutionTime: estimated time to resolve (e.g., '1 hour', '24 hours', '3 business days')\\n10. followUpNeeded: boolean - whether a follow-up is recommended\\n\\nMake the response warm, professional, and solution-oriented. If the customer is upset, acknowledge their frustration first. Always offer specific next steps.\\n\\nOutput ONLY valid JSON, no other text.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Classify and draft a response for this support ticket:\\n\\nTicket ID: {{ $json.id }}\\nCustomer: {{ $json.customerName }}\\nSubject: {{ $json.subject }}\\nMessage: {{ $json.message }}\\nOrder ID: {{ $json.orderId || 'Not provided' }}\\nProduct: {{ $json.product || 'Not specified' }}\\nChannel: {{ $json.channel }}\\nPrevious messages in thread: {{ $json.previousMessages.length || 0 }}\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 2000\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "cs3c4d5e-f6a7-8901-cdef-012345678901",
+      "name": "AI Classify & Respond",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response and structure the result\nconst aiResponse = $input.first().json;\nconst content = aiResponse.choices[0].message.content;\nconst ticket = $('Validate Ticket').first().json;\n\nlet analysis;\ntry {\n  // Handle potential markdown code block wrapping\n  const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  analysis = JSON.parse(cleaned);\n} catch (e) {\n  analysis = {\n    category: 'general',\n    priority: 'medium',\n    sentiment: 'neutral',\n    intent: 'Unable to classify automatically',\n    suggestedResponse: content,\n    internalNotes: 'AI parsing failed - manual review needed',\n    escalate: true,\n    tags: ['needs-review'],\n    estimatedResolutionTime: 'unknown',\n    followUpNeeded: true\n  };\n}\n\nconst result = {\n  ...ticket,\n  ...analysis,\n  processedAt: new Date().toISOString(),\n  autoRespond: !analysis.escalate && ['neutral', 'positive'].includes(analysis.sentiment),\n  priorityScore: { urgent: 4, high: 3, medium: 2, low: 1 }[analysis.priority] || 2\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "cs4d5e6f-a7b8-9012-def0-123456789012",
+      "name": "Parse AI Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.escalate }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "cs5e6f7a-b8c9-0123-ef01-234567890123",
+      "name": "Needs Escalation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/YOUR/WEBHOOK/URL' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"🚨 ESCALATED: {{ $json.subject }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Ticket:* {{ $json.id }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Priority:* {{ $json.priority }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Category:* {{ $json.category }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Sentiment:* {{ $json.sentiment }}\" }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Customer:* {{ $json.customerName }} ({{ $json.customerEmail }})\\n*Message:* {{ $json.message.substring(0, 500) }}...\\n\\n*AI Notes:* {{ $json.internalNotes }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Draft Response (needs review):*\\n{{ $json.suggestedResponse.substring(0, 800) }}\"\n      }\n    }\n  ]\n}"
+      },
+      "id": "cs6f7a8b-c9d0-1234-f012-345678901234",
+      "name": "Slack Escalation Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/YOUR/WEBHOOK/URL' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"✅ Auto-Responded: {{ $json.subject }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Ticket:* {{ $json.id }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Category:* {{ $json.category }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Sentiment:* {{ $json.sentiment }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Resolution ETA:* {{ $json.estimatedResolutionTime }}\" }\n      ]\n    }\n  ]\n}"
+      },
+      "id": "cs7a8b9c-d0e1-2345-0123-456789012345",
+      "name": "Slack Auto-Response Log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{{ $env.GOOGLE_SHEET_ID }}/values/SupportLog!A:L:append",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GOOGLE_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"valueInputOption\": \"USER_ENTERED\",\n  \"values\": [[\n    \"{{ $json.processedAt }}\",\n    \"{{ $json.id }}\",\n    \"{{ $json.customerName }}\",\n    \"{{ $json.customerEmail }}\",\n    \"{{ $json.category }}\",\n    \"{{ $json.priority }}\",\n    \"{{ $json.sentiment }}\",\n    \"{{ $json.escalate }}\",\n    \"{{ $json.intent }}\",\n    \"{{ $json.tags.join(', ') }}\",\n    \"{{ $json.estimatedResolutionTime }}\",\n    \"{{ $json.autoRespond ? 'Auto-sent' : 'Pending review' }}\"\n  ]]\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "cs8b9c0d-e1f2-3456-1234-567890123456",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"ticketId\": \"{{ $json.id }}\",\n  \"category\": \"{{ $json.category }}\",\n  \"priority\": \"{{ $json.priority }}\",\n  \"sentiment\": \"{{ $json.sentiment }}\",\n  \"escalated\": {{ $json.escalate }},\n  \"autoResponded\": {{ $json.autoRespond }},\n  \"suggestedResponse\": {{ JSON.stringify($json.suggestedResponse) }},\n  \"estimatedResolutionTime\": \"{{ $json.estimatedResolutionTime }}\",\n  \"tags\": {{ JSON.stringify($json.tags) }}\n}",
+        "options": {}
+      },
+      "id": "cs9c0d1e-f2a3-4567-2345-678901234567",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Error handler - log the error and return a structured response\nconst error = $input.first().json;\n\nreturn [{\n  json: {\n    success: false,\n    error: error.message || 'Unknown error occurred',\n    timestamp: new Date().toISOString(),\n    ticketId: 'ERROR-' + Date.now()\n  }\n}];"
+      },
+      "id": "cs0d1e2f-a3b4-5678-3456-789012345678",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 400]
+    }
+  ],
+  "connections": {
+    "Webhook - New Ticket": {
+      "main": [
+        [{ "node": "Validate Ticket", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Ticket": {
+      "main": [
+        [{ "node": "AI Classify & Respond", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Classify & Respond": {
+      "main": [
+        [{ "node": "Parse AI Analysis", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse AI Analysis": {
+      "main": [
+        [
+          { "node": "Needs Escalation?", "type": "main", "index": 0 },
+          { "node": "Log to Google Sheets", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Needs Escalation?": {
+      "main": [
+        [{ "node": "Slack Escalation Alert", "type": "main", "index": 0 }],
+        [{ "node": "Slack Auto-Response Log", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack Escalation Alert": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "Slack Auto-Response Log": {
+      "main": [
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateId": "ai-customer-support-bot",
+    "instanceId": "production"
+  },
+  "tags": [
+    { "name": "AI", "id": "1" },
+    { "name": "Customer Support", "id": "13" },
+    { "name": "Automation", "id": "3" },
+    { "name": "Chatbot", "id": "14" }
+  ]
+}

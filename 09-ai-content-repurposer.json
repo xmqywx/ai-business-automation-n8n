@@ -1,0 +1,188 @@
+{
+  "name": "AI Content Repurposer - Blog to Twitter, LinkedIn & Newsletter",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.blogUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+      "name": "Fetch Blog Post HTML",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract title and main text content from HTML\nconst html = $input.first().json.data || $input.first().json.body || '';\nconst blogUrl = $('Manual Trigger').first().json.blogUrl || 'Unknown URL';\n\n// Extract <title> tag\nconst titleMatch = html.match(/<title[^>]*>([^<]+)<\\/title>/i);\nconst rawTitle = titleMatch ? titleMatch[1].trim() : 'Untitled Post';\n\n// Try common content containers: article, main, .post-content, .entry-content\n// Fall back to stripping all tags from body\nlet bodyHtml = html;\nconst articleMatch = html.match(/<article[^>]*>([\\s\\S]*?)<\\/article>/i);\nconst mainMatch = html.match(/<main[^>]*>([\\s\\S]*?)<\\/main>/i);\nif (articleMatch) bodyHtml = articleMatch[1];\nelse if (mainMatch) bodyHtml = mainMatch[1];\n\n// Strip script and style blocks first\nbodyHtml = bodyHtml.replace(/<script[\\s\\S]*?<\\/script>/gi, '');\nbodyHtml = bodyHtml.replace(/<style[\\s\\S]*?<\\/style>/gi, '');\n\n// Strip remaining HTML tags and decode common entities\nconst plainText = bodyHtml\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/g, ' ')\n  .replace(/&amp;/g, '&')\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>')\n  .replace(/&quot;/g, '\"')\n  .replace(/&#39;/g, \"'\")\n  .replace(/\\s{2,}/g, ' ')\n  .trim();\n\n// Limit body to 3000 chars to stay within AI token limits\nconst truncatedBody = plainText.substring(0, 3000);\nconst wasTruncated = plainText.length > 3000;\n\nreturn [{\n  json: {\n    blogUrl,\n    title: rawTitle,\n    bodyText: truncatedBody,\n    wasTruncated,\n    charCount: truncatedBody.length\n  }\n}];"
+      },
+      "id": "c3d4e5f6-a7b8-9012-cdef-123456789012",
+      "name": "Extract Text Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.AI_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert content repurposer. Given a blog post, you create platform-optimized content for different channels.\\n\\nYou MUST respond with valid JSON only, in exactly this structure:\\n{\\n  \\\"twitterThread\\\": [\\n    \\\"Tweet 1 text (max 280 chars)\\\",\\n    \\\"Tweet 2 text (max 280 chars)\\\",\\n    \\\"Tweet 3 text (max 280 chars)\\\",\\n    \\\"Tweet 4 text (max 280 chars)\\\",\\n    \\\"Tweet 5 text (max 280 chars)\\\",\\n    \\\"Tweet 6 text (max 280 chars, optional)\\\",\\n    \\\"Tweet 7 text (max 280 chars, optional)\\\"\\n  ],\\n  \\\"linkedInPost\\\": \\\"A compelling LinkedIn post of approximately 200 words. Professional tone, include a hook, key insights, and a call to action.\\\",\\n  \\\"newsletterIntro\\\": \\\"An engaging newsletter introduction paragraph (3-5 sentences) that summarizes the post and entices readers to click through.\\\"\\n}\\n\\nTwitter thread rules:\\n- First tweet is a hook that grabs attention (use a bold claim or question)\\n- Each tweet stands alone but flows into the next\\n- Number tweets like '1/' '2/' etc.\\n- Last tweet has a call to action (read full post, follow, etc.)\\n- 5 to 7 tweets total\\n- Each tweet MUST be under 280 characters\\n\\nLinkedIn rules:\\n- Professional but personable tone\\n- Start with a strong hook line\\n- Use short paragraphs or line breaks for readability\\n- End with a question to drive engagement\\n- Approximately 200 words\\n\\nNewsletter rules:\\n- Warm, conversational tone\\n- Summarize the core value of the post\\n- Create curiosity without giving everything away\\n- End with a clear reason to read the full post\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Repurpose this blog post into a Twitter thread, LinkedIn post, and newsletter intro.\\n\\nTitle: \" + {{ JSON.stringify($json.title) }} + \"\\n\\nContent:\\n\" + {{ JSON.stringify($json.bodyText) }}\n    }\n  ],\n  \"temperature\": 0.75,\n  \"max_tokens\": 2000,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "d4e5f6a7-b8c9-0123-defa-234567890123",
+      "name": "AI Repurpose Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response and build structured output\nconst rawChoice = $input.first().json.choices?.[0]?.message?.content || '{}';\nlet parsed;\ntry {\n  parsed = JSON.parse(rawChoice);\n} catch (e) {\n  return [{ json: { error: 'Failed to parse AI response', raw: rawChoice } }];\n}\n\nconst blogTitle = $('Extract Text Content').first().json.title;\nconst blogUrl = $('Extract Text Content').first().json.blogUrl;\nconst twitterThread = parsed.twitterThread || [];\nconst linkedInPost = parsed.linkedInPost || '';\nconst newsletterIntro = parsed.newsletterIntro || '';\n\n// Format Twitter thread as a single readable string with tweet numbers\nconst formattedThread = twitterThread.map((tweet, i) => {\n  // Ensure tweet number prefix is present\n  const prefix = tweet.startsWith(`${i + 1}/`) ? '' : `${i + 1}/ `;\n  return prefix + tweet;\n}).join('\\n\\n');\n\nreturn [{\n  json: {\n    blogTitle,\n    blogUrl,\n    generatedAt: new Date().toISOString(),\n    twitterThread: {\n      tweetCount: twitterThread.length,\n      tweets: twitterThread,\n      fullThread: formattedThread\n    },\n    linkedInPost: {\n      wordCount: linkedInPost.split(/\\s+/).length,\n      content: linkedInPost\n    },\n    newsletterIntro: {\n      content: newsletterIntro\n    }\n  }\n}];"
+      },
+      "id": "e5f6a7b8-c9d0-1234-efab-345678901234",
+      "name": "Parse & Structure Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1a2b3c4-d5e6-f7a8-b9c0-d1e2f3a4b5c6",
+              "name": "blogTitle",
+              "value": "={{ $json.blogTitle }}",
+              "type": "string"
+            },
+            {
+              "id": "f2a3b4c5-d6e7-f8a9-b0c1-d2e3f4a5b6c7",
+              "name": "blogUrl",
+              "value": "={{ $json.blogUrl }}",
+              "type": "string"
+            },
+            {
+              "id": "f3a4b5c6-d7e8-f9a0-b1c2-d3e4f5a6b7c8",
+              "name": "generatedAt",
+              "value": "={{ $json.generatedAt }}",
+              "type": "string"
+            },
+            {
+              "id": "f4a5b6c7-d8e9-f0a1-b2c3-d4e5f6a7b8c9",
+              "name": "twitter_tweetCount",
+              "value": "={{ $json.twitterThread.tweetCount }}",
+              "type": "number"
+            },
+            {
+              "id": "f5a6b7c8-d9e0-f1a2-b3c4-d5e6f7a8b9c0",
+              "name": "twitter_fullThread",
+              "value": "={{ $json.twitterThread.fullThread }}",
+              "type": "string"
+            },
+            {
+              "id": "f6a7b8c9-d0e1-f2a3-b4c5-d6e7f8a9b0c1",
+              "name": "linkedin_content",
+              "value": "={{ $json.linkedInPost.content }}",
+              "type": "string"
+            },
+            {
+              "id": "f7a8b9c0-d1e2-f3a4-b5c6-d7e8f9a0b1c2",
+              "name": "linkedin_wordCount",
+              "value": "={{ $json.linkedInPost.wordCount }}",
+              "type": "number"
+            },
+            {
+              "id": "f8a9b0c1-d2e3-f4a5-b6c7-d8e9f0a1b2c3",
+              "name": "newsletter_intro",
+              "value": "={{ $json.newsletterIntro.content }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f6a7b8c9-d0e1-2345-fabc-456789012345",
+      "name": "Set Final Output",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1100, 0]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          { "node": "Fetch Blog Post HTML", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Blog Post HTML": {
+      "main": [
+        [
+          { "node": "Extract Text Content", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Extract Text Content": {
+      "main": [
+        [
+          { "node": "AI Repurpose Content", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Repurpose Content": {
+      "main": [
+        [
+          { "node": "Parse & Structure Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse & Structure Output": {
+      "main": [
+        [
+          { "node": "Set Final Output", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

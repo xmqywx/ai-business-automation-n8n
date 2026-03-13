@@ -1,0 +1,133 @@
+{
+  "name": "Shopify Real-Time Order Alerts to Slack",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shopify-order-webhook",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Shopify Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "shopify-order-alert"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.topic}}",
+              "operation": "contains",
+              "value2": "orders/"
+            }
+          ]
+        }
+      },
+      "id": "filter-orders",
+      "name": "Filter Order Events",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const order = $input.first().json;\n\n// Extract key order info\nconst customerName = order.customer ? \n  `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : \n  'Guest';\n\nconst lineItems = (order.line_items || []).map(item => \n  `• ${item.title} x${item.quantity} — $${item.price}`\n).join('\\n');\n\nconst shippingAddress = order.shipping_address ? \n  `${order.shipping_address.city}, ${order.shipping_address.province_code || ''} ${order.shipping_address.country_code}` : \n  'No shipping address';\n\nreturn [{\n  json: {\n    order_number: order.order_number || order.name || 'N/A',\n    customer_name: customerName,\n    customer_email: order.email || 'No email',\n    total_price: order.total_price || '0.00',\n    currency: order.currency || 'USD',\n    line_items_text: lineItems || 'No items',\n    items_count: (order.line_items || []).length,\n    shipping_to: shippingAddress,\n    financial_status: order.financial_status || 'pending',\n    fulfillment_status: order.fulfillment_status || 'unfulfilled',\n    created_at: order.created_at,\n    note: order.note || '',\n    is_high_value: parseFloat(order.total_price || 0) > 100\n  }\n}];"
+      },
+      "id": "format-order",
+      "name": "Format Order Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.is_high_value}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-high-value",
+      "name": "High Value Order?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#orders",
+        "text": "=🔥 *HIGH VALUE ORDER #{{$json.order_number}}*\n\n💰 *Total: ${{$json.total_price}} {{$json.currency}}*\n👤 Customer: {{$json.customer_name}} ({{$json.customer_email}})\n📦 Items ({{$json.items_count}}):\n{{$json.line_items_text}}\n📍 Ship to: {{$json.shipping_to}}\n💳 Payment: {{$json.financial_status}}\n{{$json.note ? '📝 Note: ' + $json.note : ''}}",
+        "otherOptions": {}
+      },
+      "id": "slack-high-value",
+      "name": "Slack: High Value Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1120, 200],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "channel": "#orders",
+        "text": "=🛒 *New Order #{{$json.order_number}}*\n💰 ${{$json.total_price}} {{$json.currency}} — {{$json.customer_name}}\n📦 {{$json.items_count}} item(s) → {{$json.shipping_to}}",
+        "otherOptions": {}
+      },
+      "id": "slack-normal",
+      "name": "Slack: Order Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2,
+      "position": [1120, 400],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Shopify Webhook": {
+      "main": [
+        [{ "node": "Filter Order Events", "type": "main", "index": 0 }]
+      ]
+    },
+    "Filter Order Events": {
+      "main": [
+        [{ "node": "Format Order Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Format Order Data": {
+      "main": [
+        [{ "node": "High Value Order?", "type": "main", "index": 0 }]
+      ]
+    },
+    "High Value Order?": {
+      "main": [
+        [{ "node": "Slack: High Value Alert", "type": "main", "index": 0 }],
+        [{ "node": "Slack: Order Notification", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "shopify" },
+    { "name": "slack" },
+    { "name": "webhook" },
+    { "name": "notifications" }
+  ],
+  "triggerCount": 1
+}

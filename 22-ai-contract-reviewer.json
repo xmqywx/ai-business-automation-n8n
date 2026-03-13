@@ -1,0 +1,312 @@
+{
+  "name": "AI Contract Reviewer for Legal Firms",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "contract-review",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cr111111-aaaa-4bbb-8ccc-dddddddddd01",
+      "name": "Contract Review Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [250, 300],
+      "webhookId": "contract-review-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-contract-text",
+              "leftValue": "={{ $json.body.contractText }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "cr222222-bbbb-4ccc-8ddd-eeeeeeeeee02",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'system', content: 'You are an expert contract lawyer and legal analyst. Review the provided contract and output ONLY valid JSON with no markdown, no extra text, using exactly this structure: { \"summary\": \"Concise 3-5 sentence executive summary of the contract\", \"keyTerms\": [ { \"term\": \"term name\", \"explanation\": \"plain-language explanation\" } ], \"riskFlags\": [ { \"clause\": \"exact clause or paraphrase\", \"riskLevel\": \"low|medium|high|critical\", \"explanation\": \"why this is a risk and potential impact\" } ], \"missingClauses\": [ \"description of missing clause or standard protection\" ], \"recommendedChanges\": [ \"specific actionable change recommendation\" ], \"overallRiskScore\": 45, \"estimatedValue\": \"contract value as string or null if not determinable\", \"expirationDate\": \"YYYY-MM-DD or null if not found\", \"parties\": [ \"Party Name (Role)\" ] }. overallRiskScore must be an integer from 1 to 100 (1=very low risk, 100=extremely high risk). Identify at least 3 keyTerms, flag every risk clause, and list any standard protections that appear to be missing.' }, { role: 'user', content: 'Review this contract for client ' + ($json.body.clientName || 'Unknown Client') + ' (Contract Type: ' + ($json.body.contractType || 'General') + '):\\n\\n' + $json.body.contractText }], temperature: 0.2, max_tokens: 2500 }) }}",
+        "options": {}
+      },
+      "id": "cr333333-cccc-4ddd-8eee-ffffffff0003",
+      "name": "AI Review Contract",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 240],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "deepseek-api",
+          "name": "DeepSeek API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $input.first().json;\nconst webhookData = $('Validate Input').first().json.body;\n\n// Extract AI message content\nconst rawContent = aiResponse.choices?.[0]?.message?.content || '{}';\n\n// Strip any markdown code fences if present\nconst cleaned = rawContent\n  .replace(/```json\\n?/g, '')\n  .replace(/```\\n?/g, '')\n  .trim();\n\nlet result;\ntry {\n  result = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error('Failed to parse AI response as JSON. Raw: ' + cleaned.substring(0, 300));\n}\n\n// Validate and normalize required fields\nconst clampScore = (v) => Math.min(100, Math.max(1, Math.round(Number(v) || 50)));\n\nconst overallRiskScore = clampScore(result.overallRiskScore);\nconst keyTerms = Array.isArray(result.keyTerms) ? result.keyTerms : [];\nconst riskFlags = Array.isArray(result.riskFlags) ? result.riskFlags : [];\nconst missingClauses = Array.isArray(result.missingClauses) ? result.missingClauses : [];\nconst recommendedChanges = Array.isArray(result.recommendedChanges) ? result.recommendedChanges : [];\nconst parties = Array.isArray(result.parties) ? result.parties : [];\n\n// Determine risk tier label\nlet riskTier;\nif (overallRiskScore >= 80) riskTier = 'CRITICAL';\nelse if (overallRiskScore >= 70) riskTier = 'HIGH';\nelse if (overallRiskScore >= 40) riskTier = 'MEDIUM';\nelse riskTier = 'LOW';\n\n// Count critical and high risk flags\nconst criticalFlags = riskFlags.filter(f => f.riskLevel === 'critical' || f.riskLevel === 'high').length;\n\nreturn [{\n  json: {\n    // Pass-through input fields\n    clientName: webhookData.clientName || 'Unknown Client',\n    contractType: webhookData.contractType || 'General',\n    // AI analysis results\n    summary: result.summary || '',\n    keyTerms,\n    riskFlags,\n    missingClauses,\n    recommendedChanges,\n    overallRiskScore,\n    riskTier,\n    criticalFlags,\n    estimatedValue: result.estimatedValue || null,\n    expirationDate: result.expirationDate || null,\n    parties,\n    // Metadata\n    reviewedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "cr444444-dddd-4eee-8fff-000000000004",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-risk-score",
+              "leftValue": "={{ $json.overallRiskScore }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "cr555555-eeee-4fff-8000-111111111105",
+      "name": "High Risk? (score > 70)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1140, 240]
+    },
+    {
+      "parameters": {
+        "channel": "#contract-alerts",
+        "text": "=:warning: *HIGH-RISK CONTRACT ALERT*\n\n*Client:* {{ $json.clientName }}\n*Contract Type:* {{ $json.contractType }}\n*Risk Score:* {{ $json.overallRiskScore }}/100 ({{ $json.riskTier }})\n*High/Critical Flags:* {{ $json.criticalFlags }}\n*Estimated Value:* {{ $json.estimatedValue || 'Not specified' }}\n*Expiration Date:* {{ $json.expirationDate || 'Not specified' }}\n*Parties:* {{ $json.parties?.join(', ') || 'Not identified' }}\n\n*Executive Summary:*\n{{ $json.summary }}\n\n*Top Risk Flags:*\n{{ $json.riskFlags?.slice(0, 3).map((f, i) => (i+1) + '. [' + f.riskLevel?.toUpperCase() + '] ' + f.clause + ' — ' + f.explanation).join('\\n') || 'None identified' }}\n\n*Missing Clauses:*\n{{ $json.missingClauses?.slice(0, 3).map((c, i) => (i+1) + '. ' + c).join('\\n') || 'None identified' }}\n\n_Reviewed at {{ $json.reviewedAt }}_",
+        "otherOptions": {}
+      },
+      "id": "cr666666-ffff-4000-8111-222222222206",
+      "name": "Slack High Risk Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1360, 160],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-creds",
+          "name": "Slack API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "your-spreadsheet-id",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Contract Reviews",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Reviewed At": "={{ $('Parse AI Response').first().json.reviewedAt }}",
+            "Client Name": "={{ $('Parse AI Response').first().json.clientName }}",
+            "Contract Type": "={{ $('Parse AI Response').first().json.contractType }}",
+            "Risk Score": "={{ $('Parse AI Response').first().json.overallRiskScore }}",
+            "Risk Tier": "={{ $('Parse AI Response').first().json.riskTier }}",
+            "Critical Flags": "={{ $('Parse AI Response').first().json.criticalFlags }}",
+            "Summary": "={{ $('Parse AI Response').first().json.summary }}",
+            "Parties": "={{ $('Parse AI Response').first().json.parties?.join('; ') || '' }}",
+            "Estimated Value": "={{ $('Parse AI Response').first().json.estimatedValue || '' }}",
+            "Expiration Date": "={{ $('Parse AI Response').first().json.expirationDate || '' }}",
+            "Key Terms Count": "={{ $('Parse AI Response').first().json.keyTerms?.length || 0 }}",
+            "Risk Flags Count": "={{ $('Parse AI Response').first().json.riskFlags?.length || 0 }}",
+            "Missing Clauses Count": "={{ $('Parse AI Response').first().json.missingClauses?.length || 0 }}",
+            "Recommended Changes Count": "={{ $('Parse AI Response').first().json.recommendedChanges?.length || 0 }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "cr777777-0000-4111-8222-333333333307",
+      "name": "Log to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1580, 360],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-creds",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, clientName: $('Parse AI Response').first().json.clientName, contractType: $('Parse AI Response').first().json.contractType, overallRiskScore: $('Parse AI Response').first().json.overallRiskScore, riskTier: $('Parse AI Response').first().json.riskTier, summary: $('Parse AI Response').first().json.summary, keyTerms: $('Parse AI Response').first().json.keyTerms, riskFlags: $('Parse AI Response').first().json.riskFlags, missingClauses: $('Parse AI Response').first().json.missingClauses, recommendedChanges: $('Parse AI Response').first().json.recommendedChanges, estimatedValue: $('Parse AI Response').first().json.estimatedValue, expirationDate: $('Parse AI Response').first().json.expirationDate, parties: $('Parse AI Response').first().json.parties, reviewedAt: $('Parse AI Response').first().json.reviewedAt }) }}",
+        "options": {}
+      },
+      "id": "cr888888-1111-4222-8333-444444444408",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1800, 360]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'Validation failed: contractText is required and must not be empty' }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "cr999999-2222-4333-8444-555555555509",
+      "name": "Respond Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [700, 440]
+    }
+  ],
+  "connections": {
+    "Contract Review Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "AI Review Contract",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Review Contract": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "High Risk? (score > 70)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High Risk? (score > 70)": {
+      "main": [
+        [
+          {
+            "node": "Slack High Risk Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack High Risk Alert": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "legal",
+      "id": "legal-tag"
+    },
+    {
+      "name": "ai",
+      "id": "ai-tag"
+    },
+    {
+      "name": "contract-review",
+      "id": "contract-review-tag"
+    }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "description": "Receives contract text via POST webhook (contractText, clientName, contractType), validates input, sends to DeepSeek AI for structured legal analysis (summary, keyTerms with explanations, riskFlags with severity levels, missingClauses, recommendedChanges, overallRiskScore 1-100, estimatedValue, expirationDate, parties), routes high-risk contracts (score > 70) to Slack #contract-alerts with a detailed alert, logs every contract review to Google Sheets, and returns the full analysis as a JSON response. Designed for legal firms to automate contract due diligence."
+  }
+}

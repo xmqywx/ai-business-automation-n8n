@@ -1,0 +1,234 @@
+{
+  "name": "AI Customer Email Auto-Responder with Smart Routing",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            { "mode": "everyMinute", "minute": 5 }
+          ]
+        },
+        "simple": false
+      },
+      "id": "email-trigger",
+      "name": "Check New Emails",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a customer support email classifier. Classify the email into ONE category and extract key info.\\n\\nCategories:\\n- ORDER_STATUS: asking about order, shipping, tracking\\n- RETURN_REFUND: wants return, refund, exchange\\n- PRODUCT_QUESTION: asking about product details, sizing, availability\\n- COMPLAINT: unhappy customer, quality issue\\n- GENERAL: everything else\\n\\nRespond in JSON format only:\\n{\\n  \\\"category\\\": \\\"CATEGORY_NAME\\\",\\n  \\\"urgency\\\": \\\"low|medium|high\\\",\\n  \\\"order_number\\\": \\\"extracted order number or null\\\",\\n  \\\"sentiment\\\": \\\"positive|neutral|negative\\\",\\n  \\\"summary\\\": \\\"one sentence summary\\\"\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Subject: {{ $json.subject }}\\n\\nBody: {{ $json.textPlain || $json.text || 'No body' }}\"\n    }\n  ],\n  \"temperature\": 0.3,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "classify-email",
+      "name": "AI Classify Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const classification = JSON.parse($input.first().json.choices[0].message.content);\nconst originalEmail = $('Check New Emails').first().json;\n\nreturn [{\n  json: {\n    ...classification,\n    from: originalEmail.from,\n    subject: originalEmail.subject,\n    body: originalEmail.textPlain || originalEmail.text || '',\n    date: originalEmail.date\n  }\n}];"
+      },
+      "id": "parse-classification",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.category }}",
+              "rightValue": "ORDER_STATUS",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "route-order",
+      "name": "Order Status?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, -200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.category }}",
+              "rightValue": "RETURN_REFUND",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "route-return",
+      "name": "Return/Refund?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.urgency }}",
+              "rightValue": "high",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "route-urgent",
+      "name": "Urgent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a friendly, professional customer support agent for an e-commerce store. Write a helpful reply to this customer email. Be empathetic, specific, and action-oriented. Keep it under 150 words. Sign off as 'Customer Support Team'.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Category: {{ $json.category }}\\nCustomer email subject: {{ $json.subject }}\\nCustomer email body: {{ $json.body }}\\n\\nWrite a professional reply.\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 500\n}",
+        "options": {}
+      },
+      "id": "generate-reply",
+      "name": "AI Generate Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#support-urgent",
+          "mode": "name"
+        },
+        "text": "=🚨 *Urgent Customer Email*\n\nFrom: {{ $json.from }}\nSubject: {{ $json.subject }}\nCategory: {{ $json.category }}\nSentiment: {{ $json.sentiment }}\n\nSummary: {{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "slack-urgent",
+      "name": "Alert Slack (Urgent)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiReply = $input.first().json.choices[0].message.content;\nconst original = $('Parse Classification').first().json;\n\nreturn [{\n  json: {\n    to: original.from,\n    subject: `Re: ${original.subject}`,\n    body: aiReply,\n    category: original.category,\n    urgency: original.urgency\n  }\n}];"
+      },
+      "id": "format-reply",
+      "name": "Format Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}"
+      },
+      "id": "send-reply",
+      "name": "Send Reply",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#support-log",
+          "mode": "name"
+        },
+        "text": "=📧 Auto-replied to {{ $json.to }}\nCategory: {{ $json.category }} | Urgency: {{ $json.urgency }}\nSubject: {{ $json.subject }}",
+        "otherOptions": {}
+      },
+      "id": "slack-log",
+      "name": "Log to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1320, 200]
+    }
+  ],
+  "connections": {
+    "Check New Emails": {
+      "main": [
+        [
+          { "node": "AI Classify Email", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Classify Email": {
+      "main": [
+        [
+          { "node": "Parse Classification", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          { "node": "Order Status?", "type": "main", "index": 0 },
+          { "node": "Return/Refund?", "type": "main", "index": 0 },
+          { "node": "Urgent?", "type": "main", "index": 0 },
+          { "node": "AI Generate Reply", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Urgent?": {
+      "main": [
+        [
+          { "node": "Alert Slack (Urgent)", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "AI Generate Reply": {
+      "main": [
+        [
+          { "node": "Format Reply", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Reply": {
+      "main": [
+        [
+          { "node": "Send Reply", "type": "main", "index": 0 },
+          { "node": "Log to Slack", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

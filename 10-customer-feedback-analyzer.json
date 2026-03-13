@@ -1,0 +1,313 @@
+{
+  "name": "Customer Feedback Analyzer - Weekly AI Sentiment Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [1],
+              "triggerAtHour": 10,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-1111-2222-3333-444455556666",
+      "name": "Weekly Monday 10AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://YOUR-FEEDBACK-API.example.com/api/reviews?status=published&created_after={{ $today.minus({days: 7}).toISO() }}&limit=100",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer YOUR_FEEDBACK_API_KEY"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "b2c3d4e5-2222-3333-4444-555566667777",
+      "name": "Fetch Recent Feedback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate and normalize feedback entries from the API response\nconst responseData = $input.first().json;\n\n// Support common API response shapes: array, { data: [] }, { reviews: [] }, { items: [] }\nlet rawEntries = [];\nif (Array.isArray(responseData)) {\n  rawEntries = responseData;\n} else if (Array.isArray(responseData.data)) {\n  rawEntries = responseData.data;\n} else if (Array.isArray(responseData.reviews)) {\n  rawEntries = responseData.reviews;\n} else if (Array.isArray(responseData.items)) {\n  rawEntries = responseData.items;\n} else {\n  // Fallback: treat the whole object as a single entry\n  rawEntries = [responseData];\n}\n\nif (rawEntries.length === 0) {\n  return [{ json: { skip: true, message: 'No feedback entries found for this week.' } }];\n}\n\n// Normalize fields — adapt field names to match your actual API\nconst entries = rawEntries.map((entry, index) => ({\n  id: entry.id || entry._id || `entry-${index + 1}`,\n  author: entry.author || entry.customer_name || entry.name || 'Anonymous',\n  rating: entry.rating || entry.score || null,\n  text: (entry.body || entry.text || entry.comment || entry.review || entry.content || '').substring(0, 1000),\n  source: entry.source || entry.channel || 'unknown',\n  createdAt: entry.created_at || entry.createdAt || entry.date || new Date().toISOString()\n}));\n\n// Build a compact text block for the AI prompt (max ~6000 chars total)\nlet feedbackBlock = '';\nfor (const e of entries) {\n  const ratingStr = e.rating ? ` [Rating: ${e.rating}/5]` : '';\n  const line = `[${e.id}]${ratingStr} ${e.author} (${e.source}): ${e.text}\\n`;\n  if ((feedbackBlock + line).length > 6000) break;\n  feedbackBlock += line;\n}\n\nconst weekStart = new Date();\nweekStart.setDate(weekStart.getDate() - 7);\n\nreturn [{\n  json: {\n    totalCount: entries.length,\n    analyzedCount: entries.filter((_, i) => {\n      let len = 0;\n      for (let j = 0; j <= i; j++) {\n        len += entries[j].text.length + 60;\n        if (len > 6000) return false;\n      }\n      return true;\n    }).length,\n    weekStartDate: weekStart.toISOString().split('T')[0],\n    weekEndDate: new Date().toISOString().split('T')[0],\n    feedbackBlock,\n    entries\n  }\n}];"
+      },
+      "id": "c3d4e5f6-3333-4444-5555-666677778888",
+      "name": "Aggregate Feedback Entries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ]
+        }
+      },
+      "id": "d4e5f6a7-4444-5555-6666-777788889999",
+      "name": "Has Feedback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.AI_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a customer insights analyst. Analyze customer feedback entries and produce a structured weekly report.\\n\\nFor each feedback entry, determine:\\n- sentiment: one of 'positive', 'negative', or 'neutral'\\n- key_theme: one short phrase (2-5 words) describing the main topic\\n- action_item: a specific, actionable improvement if applicable (null if none)\\n\\nThen provide an overall summary across ALL entries.\\n\\nRespond ONLY with valid JSON in exactly this structure:\\n{\\n  \\\"entries\\\": [\\n    {\\n      \\\"id\\\": \\\"entry id from input\\\",\\n      \\\"sentiment\\\": \\\"positive|negative|neutral\\\",\\n      \\\"key_theme\\\": \\\"short theme phrase\\\",\\n      \\\"action_item\\\": \\\"specific action or null\\\"\\n    }\\n  ],\\n  \\\"summary\\\": {\\n    \\\"total_analyzed\\\": 0,\\n    \\\"sentiment_counts\\\": {\\n      \\\"positive\\\": 0,\\n      \\\"negative\\\": 0,\\n      \\\"neutral\\\": 0\\n    },\\n    \\\"top_themes\\\": [\\n      \\\"Theme 1\\\",\\n      \\\"Theme 2\\\",\\n      \\\"Theme 3\\\"\\n    ],\\n    \\\"top_action_items\\\": [\\n      \\\"Action 1\\\",\\n      \\\"Action 2\\\",\\n      \\\"Action 3\\\"\\n    ],\\n    \\\"overall_sentiment_score\\\": 0.0,\\n    \\\"executive_summary\\\": \\\"2-3 sentence narrative summary of this week's feedback trends.\\\"\\n  }\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Analyze these customer feedback entries. For each: determine sentiment (positive/negative/neutral), extract key themes, and identify action items. Then provide an overall summary with: total count by sentiment, top 3 themes, top 3 action items.\\n\\nWeek: \" + {{ JSON.stringify($json.weekStartDate) }} + \" to \" + {{ JSON.stringify($json.weekEndDate) }} + \"\\nTotal entries this week: \" + {{ JSON.stringify($json.totalCount) }} + \"\\n\\nFeedback entries:\\n\" + {{ JSON.stringify($json.feedbackBlock) }}\n    }\n  ],\n  \"temperature\": 0.3,\n  \"max_tokens\": 3000,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "e5f6a7b8-5555-6666-7777-888899990000",
+      "name": "AI Sentiment Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, -120]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response into structured weekly report data\nconst rawContent = $input.first().json.choices?.[0]?.message?.content || '{}';\nconst feedbackMeta = $('Aggregate Feedback Entries').first().json;\n\nlet aiResult;\ntry {\n  aiResult = JSON.parse(rawContent);\n} catch (e) {\n  return [{ json: { error: 'Failed to parse AI response', raw: rawContent } }];\n}\n\nconst summary = aiResult.summary || {};\nconst sentimentCounts = summary.sentiment_counts || { positive: 0, negative: 0, neutral: 0 };\nconst topThemes = (summary.top_themes || []).slice(0, 3);\nconst topActions = (summary.top_action_items || []).slice(0, 3);\nconst weekStart = feedbackMeta.weekStartDate;\nconst weekEnd = feedbackMeta.weekEndDate;\n\n// Compute sentiment percentages\nconst total = summary.total_analyzed || feedbackMeta.analyzedCount || 1;\nconst positivePct = Math.round((sentimentCounts.positive / total) * 100);\nconst negativePct = Math.round((sentimentCounts.negative / total) * 100);\nconst neutralPct = Math.round((sentimentCounts.neutral / total) * 100);\n\n// Format Slack message\nconst slackMessage = [\n  `*Weekly Feedback Report: ${weekStart} to ${weekEnd}*`,\n  `Total feedback entries: *${feedbackMeta.totalCount}* (analyzed: ${total})`,\n  '',\n  '*Sentiment Breakdown:*',\n  `Positive: ${sentimentCounts.positive} (${positivePct}%) | Negative: ${sentimentCounts.negative} (${negativePct}%) | Neutral: ${sentimentCounts.neutral} (${neutralPct}%)`,\n  '',\n  '*Top Themes:*',\n  topThemes.map((t, i) => `${i + 1}. ${t}`).join('\\n'),\n  '',\n  '*Top Action Items:*',\n  topActions.map((a, i) => `${i + 1}. ${a}`).join('\\n'),\n  '',\n  '*Executive Summary:*',\n  summary.executive_summary || 'No summary available.',\n].join('\\n');\n\n// Structured row for Google Sheets\nconst sheetsRow = {\n  week_start: weekStart,\n  week_end: weekEnd,\n  total_entries: feedbackMeta.totalCount,\n  analyzed_entries: total,\n  positive_count: sentimentCounts.positive,\n  negative_count: sentimentCounts.negative,\n  neutral_count: sentimentCounts.neutral,\n  positive_pct: positivePct,\n  negative_pct: negativePct,\n  neutral_pct: neutralPct,\n  top_theme_1: topThemes[0] || '',\n  top_theme_2: topThemes[1] || '',\n  top_theme_3: topThemes[2] || '',\n  action_item_1: topActions[0] || '',\n  action_item_2: topActions[1] || '',\n  action_item_3: topActions[2] || '',\n  executive_summary: summary.executive_summary || '',\n  generated_at: new Date().toISOString()\n};\n\nreturn [{\n  json: {\n    sheetsRow,\n    slackMessage,\n    summary,\n    weekStart,\n    weekEnd,\n    totalCount: feedbackMeta.totalCount\n  }\n}];"
+      },
+      "id": "f6a7b8c9-6666-7777-8888-999900001111",
+      "name": "Parse AI Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, -120]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Weekly Feedback Summary",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "week_start": "={{ $json.sheetsRow.week_start }}",
+            "week_end": "={{ $json.sheetsRow.week_end }}",
+            "total_entries": "={{ $json.sheetsRow.total_entries }}",
+            "analyzed_entries": "={{ $json.sheetsRow.analyzed_entries }}",
+            "positive_count": "={{ $json.sheetsRow.positive_count }}",
+            "negative_count": "={{ $json.sheetsRow.negative_count }}",
+            "neutral_count": "={{ $json.sheetsRow.neutral_count }}",
+            "positive_pct": "={{ $json.sheetsRow.positive_pct }}",
+            "negative_pct": "={{ $json.sheetsRow.negative_pct }}",
+            "neutral_pct": "={{ $json.sheetsRow.neutral_pct }}",
+            "top_theme_1": "={{ $json.sheetsRow.top_theme_1 }}",
+            "top_theme_2": "={{ $json.sheetsRow.top_theme_2 }}",
+            "top_theme_3": "={{ $json.sheetsRow.top_theme_3 }}",
+            "action_item_1": "={{ $json.sheetsRow.action_item_1 }}",
+            "action_item_2": "={{ $json.sheetsRow.action_item_2 }}",
+            "action_item_3": "={{ $json.sheetsRow.action_item_3 }}",
+            "executive_summary": "={{ $json.sheetsRow.executive_summary }}",
+            "generated_at": "={{ $json.sheetsRow.generated_at }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "a7b8c9d0-7777-8888-9999-000011112222",
+      "name": "Append to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1320, -220],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#product",
+          "mode": "name"
+        },
+        "text": "={{ $json.slackMessage }}",
+        "otherOptions": {
+          "unfurl_links": false
+        }
+      },
+      "id": "b8c9d0e1-8888-9999-0000-111122223333",
+      "name": "Send Slack Digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1320, -20],
+      "credentials": {
+        "slackApi": {
+          "id": "SLACK_CREDENTIAL_ID",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#product",
+          "mode": "name"
+        },
+        "text": "Weekly Feedback Report: No new feedback found for the week of {{ $today.minus({days: 7}).toFormat('yyyy-MM-dd') }} to {{ $today.toFormat('yyyy-MM-dd') }}. Nothing to analyze.",
+        "otherOptions": {}
+      },
+      "id": "c9d0e1f2-9999-0000-1111-222233334444",
+      "name": "Notify No Feedback",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [880, 120],
+      "credentials": {
+        "slackApi": {
+          "id": "SLACK_CREDENTIAL_ID",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "#alerts",
+          "mode": "name"
+        },
+        "text": "=*ERROR* in Weekly Feedback Analyzer workflow\\nTime: {{ $now.toISO() }}\\n\\nThe workflow encountered an error. Please check the n8n execution log for details.",
+        "otherOptions": {}
+      },
+      "id": "d0e1f2a3-0000-1111-2222-333344445555",
+      "name": "Error Alert to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [880, 300],
+      "credentials": {
+        "slackApi": {
+          "id": "SLACK_CREDENTIAL_ID",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "errorWorkflow": ""
+      },
+      "id": "e1f2a3b4-1111-2222-3333-444455556667",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [660, 300]
+    }
+  ],
+  "connections": {
+    "Weekly Monday 10AM Trigger": {
+      "main": [
+        [
+          { "node": "Fetch Recent Feedback", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Recent Feedback": {
+      "main": [
+        [
+          { "node": "Aggregate Feedback Entries", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Aggregate Feedback Entries": {
+      "main": [
+        [
+          { "node": "Has Feedback?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Has Feedback?": {
+      "main": [
+        [
+          { "node": "Notify No Feedback", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "AI Sentiment Analysis", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Sentiment Analysis": {
+      "main": [
+        [
+          { "node": "Parse AI Report", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse AI Report": {
+      "main": [
+        [
+          { "node": "Append to Google Sheets", "type": "main", "index": 0 },
+          { "node": "Send Slack Digest", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Error Handler": {
+      "main": [
+        [
+          { "node": "Error Alert to Slack", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

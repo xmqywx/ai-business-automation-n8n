@@ -1,0 +1,204 @@
+{
+  "name": "AI Voice Agent Pipeline - Inbound Call Handler with CRM Integration",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-agent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "va1a2b3c-d4e5-6789-abcd-ef1234567890",
+      "name": "Webhook - Call Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "voice-agent-handler"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse incoming voice agent event (Vapi/Retell/Synthflow compatible)\nconst body = $input.first().json.body || $input.first().json;\n\nconst call = {\n  callId: body.call_id || body.callId || 'CALL-' + Date.now(),\n  eventType: body.event || body.type || 'call.completed',\n  callerPhone: body.caller_number || body.from || body.phone || '',\n  callerName: body.caller_name || body.name || 'Unknown',\n  duration: body.duration || body.call_duration || 0,\n  transcript: body.transcript || body.conversation || '',\n  summary: body.summary || '',\n  sentiment: body.sentiment || '',\n  intent: body.intent || body.call_purpose || '',\n  agentId: body.agent_id || body.agentId || '',\n  recordingUrl: body.recording_url || body.recordingUrl || '',\n  metadata: body.metadata || {},\n  timestamp: new Date().toISOString(),\n  // Extracted entities\n  appointmentDate: body.appointment_date || '',\n  appointmentTime: body.appointment_time || '',\n  email: body.email || '',\n  callerCompany: body.company || ''\n};\n\n// Determine call outcome\nif (call.eventType.includes('completed') || call.eventType.includes('ended')) {\n  call.status = 'completed';\n} else if (call.eventType.includes('missed') || call.eventType.includes('voicemail')) {\n  call.status = 'missed';\n} else if (call.eventType.includes('transferred')) {\n  call.status = 'transferred';\n} else {\n  call.status = 'in_progress';\n}\n\nreturn [{ json: call }];"
+      },
+      "id": "va2b3c4d-e5f6-7890-bcde-f12345678901",
+      "name": "Parse Call Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AI_BASE_URL || 'https://api.deepseek.com/v1' }}/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.AI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"{{ $env.AI_MODEL || 'deepseek-chat' }}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a call analysis specialist. Analyze the voice call transcript and extract structured information. Return a JSON object with:\\n\\n1. summary: 2-3 sentence summary of the call\\n2. callerIntent: one of [appointment_booking, product_inquiry, support_request, complaint, follow_up, general_inquiry, sales_lead, cancellation]\\n3. sentiment: one of [very_positive, positive, neutral, negative, very_negative]\\n4. urgency: one of [critical, high, medium, low]\\n5. actionItems: array of specific follow-up tasks\\n6. appointmentDetails: {date, time, type, notes} if appointment was discussed\\n7. leadScore: 1-10 score based on buying intent signals\\n8. qualifiedLead: boolean — true if caller shows strong interest, budget authority, or timeline\\n9. keyTopics: array of main topics discussed\\n10. followUpRequired: boolean\\n11. followUpType: one of [callback, email, sms, none]\\n12. followUpPriority: one of [immediate, same_day, next_day, this_week]\\n13. crmNotes: formatted notes suitable for CRM entry\\n14. escalationNeeded: boolean — true if issue requires manager/specialist\\n\\nOutput ONLY valid JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Analyze this call:\\n\\nCaller: {{ $json.callerName }} ({{ $json.callerPhone }})\\nCompany: {{ $json.callerCompany || 'Not provided' }}\\nDuration: {{ $json.duration }} seconds\\nCall Status: {{ $json.status }}\\n\\nTranscript:\\n{{ $json.transcript || $json.summary || 'No transcript available' }}\"\n    }\n  ],\n  \"temperature\": 0.2,\n  \"max_tokens\": 1500\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "va3c4d5e-f6a7-8901-cdef-012345678901",
+      "name": "AI Analyze Call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI analysis and merge with call data\nconst aiResponse = $input.first().json;\nconst content = aiResponse.choices[0].message.content;\nconst call = $('Parse Call Event').first().json;\n\nlet analysis;\ntry {\n  const cleaned = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  analysis = JSON.parse(cleaned);\n} catch (e) {\n  analysis = {\n    summary: content.substring(0, 200),\n    callerIntent: 'general_inquiry',\n    sentiment: 'neutral',\n    urgency: 'medium',\n    actionItems: ['Review call manually'],\n    leadScore: 5,\n    qualifiedLead: false,\n    followUpRequired: true,\n    followUpType: 'callback',\n    followUpPriority: 'next_day',\n    crmNotes: 'AI analysis failed — manual review needed',\n    escalationNeeded: false\n  };\n}\n\nconst result = {\n  ...call,\n  ...analysis,\n  processedAt: new Date().toISOString(),\n  isHotLead: (analysis.leadScore || 0) >= 7 && analysis.qualifiedLead,\n  needsImmediateAction: analysis.urgency === 'critical' || analysis.followUpPriority === 'immediate'\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "va4d5e6f-a7b8-9012-def0-123456789012",
+      "name": "Merge Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{{ $env.GOOGLE_SHEET_ID }}/values/CallLog!A:N:append",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GOOGLE_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"valueInputOption\": \"USER_ENTERED\",\n  \"values\": [[\n    \"{{ $json.processedAt }}\",\n    \"{{ $json.callId }}\",\n    \"{{ $json.callerName }}\",\n    \"{{ $json.callerPhone }}\",\n    \"{{ $json.callerCompany || '' }}\",\n    \"{{ $json.callerIntent }}\",\n    \"{{ $json.sentiment }}\",\n    {{ $json.leadScore || 0 }},\n    \"{{ $json.qualifiedLead }}\",\n    {{ $json.duration }},\n    \"{{ $json.followUpType }}\",\n    \"{{ $json.followUpPriority }}\",\n    \"{{ $json.summary }}\",\n    \"{{ $json.crmNotes }}\"\n  ]]\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "va5e6f7a-b8c9-0123-ef01-234567890123",
+      "name": "Log to CRM Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.isHotLead || $json.needsImmediateAction }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "va6f7a8b-c9d0-1234-f012-345678901234",
+      "name": "Hot Lead or Urgent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/YOUR/WEBHOOK/URL' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"blocks\": [\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"{{ $json.isHotLead ? '🔥 HOT LEAD' : '🚨 URGENT' }}: {{ $json.callerName }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        { \"type\": \"mrkdwn\", \"text\": \"*Phone:* {{ $json.callerPhone }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Lead Score:* {{ $json.leadScore }}/10\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Intent:* {{ $json.callerIntent }}\" },\n        { \"type\": \"mrkdwn\", \"text\": \"*Urgency:* {{ $json.urgency }}\" }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Summary:* {{ $json.summary }}\\n\\n*Action Items:*\\n{{ ($json.actionItems || []).map(a => '• ' + a).join('\\n') }}\\n\\n*Follow-up:* {{ $json.followUpType }} ({{ $json.followUpPriority }})\"\n      }\n    }\n  ]\n}"
+      },
+      "id": "va7a8b9c-d0e1-2345-0123-456789012345",
+      "name": "Slack Hot Lead Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"callId\": \"{{ $json.callId }}\",\n  \"callerIntent\": \"{{ $json.callerIntent }}\",\n  \"sentiment\": \"{{ $json.sentiment }}\",\n  \"leadScore\": {{ $json.leadScore || 0 }},\n  \"qualifiedLead\": {{ $json.qualifiedLead || false }},\n  \"followUp\": {\n    \"required\": {{ $json.followUpRequired || false }},\n    \"type\": \"{{ $json.followUpType || 'none' }}\",\n    \"priority\": \"{{ $json.followUpPriority || 'none' }}\"\n  },\n  \"actionItems\": {{ JSON.stringify($json.actionItems || []) }}\n}",
+        "options": {}
+      },
+      "id": "va8b9c0d-e1f2-3456-1234-567890123456",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 0]
+    }
+  ],
+  "connections": {
+    "Webhook - Call Event": {
+      "main": [
+        [{ "node": "Parse Call Event", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Call Event": {
+      "main": [
+        [{ "node": "AI Analyze Call", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Analyze Call": {
+      "main": [
+        [{ "node": "Merge Analysis", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Analysis": {
+      "main": [
+        [
+          { "node": "Hot Lead or Urgent?", "type": "main", "index": 0 },
+          { "node": "Log to CRM Sheet", "type": "main", "index": 0 },
+          { "node": "Respond to Webhook", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Hot Lead or Urgent?": {
+      "main": [
+        [{ "node": "Slack Hot Lead Alert", "type": "main", "index": 0 }],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "meta": {
+    "templateId": "ai-voice-agent-pipeline",
+    "instanceId": "production"
+  },
+  "tags": [
+    { "name": "AI", "id": "1" },
+    { "name": "Voice Agent", "id": "17" },
+    { "name": "CRM", "id": "18" },
+    { "name": "Lead Scoring", "id": "8" }
+  ]
+}

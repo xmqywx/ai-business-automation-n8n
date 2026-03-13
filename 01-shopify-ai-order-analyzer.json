@@ -1,0 +1,158 @@
+{
+  "name": "Shopify AI Order Analyzer - Daily Sales Intelligence",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Daily 9AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{$json.shopDomain}}/admin/api/2024-01/orders.json?status=any&created_at_min={{$today.minus({days: 1}).toISO()}}&limit=250",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $credentials.shopifyAccessToken }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-orders",
+      "name": "Fetch Yesterday Orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate order data for AI analysis\nconst orders = $input.first().json.orders || [];\n\nconst totalRevenue = orders.reduce((sum, o) => sum + parseFloat(o.total_price || 0), 0);\nconst totalOrders = orders.length;\nconst avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;\n\n// Top products\nconst productCounts = {};\nconst productRevenue = {};\norders.forEach(order => {\n  (order.line_items || []).forEach(item => {\n    const name = item.title;\n    productCounts[name] = (productCounts[name] || 0) + item.quantity;\n    productRevenue[name] = (productRevenue[name] || 0) + parseFloat(item.price) * item.quantity;\n  });\n});\n\nconst topProducts = Object.entries(productCounts)\n  .sort((a, b) => b[1] - a[1])\n  .slice(0, 10)\n  .map(([name, qty]) => ({ name, quantity: qty, revenue: productRevenue[name].toFixed(2) }));\n\n// Geographic breakdown\nconst countries = {};\norders.forEach(order => {\n  const country = order.shipping_address?.country || 'Unknown';\n  countries[country] = (countries[country] || 0) + 1;\n});\n\n// Discount usage\nconst discountOrders = orders.filter(o => parseFloat(o.total_discounts) > 0).length;\nconst totalDiscounts = orders.reduce((sum, o) => sum + parseFloat(o.total_discounts || 0), 0);\n\n// Fulfillment status\nconst fulfilled = orders.filter(o => o.fulfillment_status === 'fulfilled').length;\nconst unfulfilled = orders.filter(o => !o.fulfillment_status).length;\nconst partial = orders.filter(o => o.fulfillment_status === 'partial').length;\n\nreturn [{\n  json: {\n    summary: {\n      date: new Date().toISOString().split('T')[0],\n      totalOrders,\n      totalRevenue: totalRevenue.toFixed(2),\n      avgOrderValue: avgOrderValue.toFixed(2),\n      topProducts,\n      countries: Object.entries(countries).sort((a,b) => b[1] - a[1]).slice(0, 5),\n      discountOrders,\n      totalDiscounts: totalDiscounts.toFixed(2),\n      fulfillment: { fulfilled, unfulfilled, partial }\n    }\n  }\n}];"
+      },
+      "id": "aggregate-data",
+      "name": "Aggregate Order Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert e-commerce analyst. Analyze the following daily sales data and provide actionable insights. Be specific, use numbers, and suggest concrete actions. Format with sections: Summary, Key Wins, Concerns, Action Items.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Analyze yesterday's sales data:\\n\\n\" + JSON.stringify({{ $json.summary }})\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 1000\n}",
+        "options": {}
+      },
+      "id": "ai-analysis",
+      "name": "AI Sales Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = $input.first().json.choices[0].message.content;\nconst summary = $('Aggregate Order Data').first().json.summary;\n\nconst report = `📊 *Daily Sales Intelligence Report*\\n` +\n  `📅 ${summary.date}\\n\\n` +\n  `💰 Revenue: $${summary.totalRevenue}\\n` +\n  `📦 Orders: ${summary.totalOrders}\\n` +\n  `📈 Avg Order: $${summary.avgOrderValue}\\n\\n` +\n  `---\\n\\n` +\n  `🤖 *AI Analysis:*\\n${aiResponse}\\n\\n` +\n  `---\\n` +\n  `🏆 *Top Products:*\\n` +\n  summary.topProducts.map((p, i) => `${i+1}. ${p.name} (${p.quantity} sold, $${p.revenue})`).join('\\n');\n\nreturn [{ json: { report, channel: '#sales' } }];"
+      },
+      "id": "format-report",
+      "name": "Format Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "channel": {
+          "__rl": true,
+          "value": "={{ $json.channel }}",
+          "mode": "name"
+        },
+        "text": "={{ $json.report }}",
+        "otherOptions": {}
+      },
+      "id": "send-slack",
+      "name": "Send to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $credentials.notificationEmail }}",
+        "subject": "=Daily Sales Report - {{ $json.summary?.date || new Date().toISOString().split('T')[0] }}",
+        "emailType": "text",
+        "message": "={{ $json.report }}"
+      },
+      "id": "send-email",
+      "name": "Send Email Report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1100, 100]
+    }
+  ],
+  "connections": {
+    "Daily 9AM Trigger": {
+      "main": [
+        [
+          { "node": "Fetch Yesterday Orders", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Yesterday Orders": {
+      "main": [
+        [
+          { "node": "Aggregate Order Data", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Aggregate Order Data": {
+      "main": [
+        [
+          { "node": "AI Sales Analysis", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Sales Analysis": {
+      "main": [
+        [
+          { "node": "Format Report", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Report": {
+      "main": [
+        [
+          { "node": "Send to Slack", "type": "main", "index": 0 },
+          { "node": "Send Email Report", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}
